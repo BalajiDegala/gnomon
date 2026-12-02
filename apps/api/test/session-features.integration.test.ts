@@ -787,6 +787,399 @@ describe.skipIf(!baseUri)('session features with MongoDB', () => {
       expect((await service.listAnnouncementFeed(viewer(comp))).items.map((i) => i.title)).toEqual([
         'Office closed Friday',
       ]);
+    }, 30_000);
+  });
+
+  describe('leave policy and ledger', () => {
+    const admin = { userId: null, name: 'HR Admin' };
+    const leaveRequest = (
+      employeeId: Types.ObjectId,
+      leaveType: 'casual' | 'earned' | 'comp_off',
+      date: string,
+      requestedDays: number,
+      status: 'approved' | 'pending_manager' = 'approved',
+    ) =>
+      LeaveRequest.create({
+        employeeId,
+        managerEmployeeId: employeeId,
+        leaveType,
+        startDate: date,
+        endDate: date,
+        dayPart: requestedDays === 1 ? 'full_day' : 'first_half',
+        requestedDays,
+        workingDates: [date],
+        reservedDates: status === 'approved' || status.startsWith('pending') ? [date] : [],
+        reason: 'Test leave request',
+        status,
+      });
+
+    it('credits monthly leave by employment type, once per month', async () => {
+      const service = await import('../src/modules/leave-policy/leave-policy.service.js');
+      const permanent = await employee('PERM1');
+      const contract = await employee('CONT1');
+      const probation = await employee('PROB1');
+      const joiner = await employee('JOIN1');
+      await Employee.updateOne({ _id: contract._id }, { employmentType: 'contract' });
+      await Employee.updateOne(
+        { _id: probation._id },
+        { probationStatus: 'on_probation', probationEndDate: '2027-03-01' },
+      );
+      await Employee.updateOne({ _id: joiner._id }, { joiningDate: '2027-01-10' });
+
+      const preview = await service.runMonthlyCredit({ month: '2027-01', dryRun: true });
+      // Permanent: 1 casual + 1 privilege; contract: 1 casual; probation still accrues privilege.
+      expect(preview).toMatchObject({ dryRun: true, employees: 3, entries: 5, totalDays: 5 });
+      expect(preview.skipped).toEqual([{ name: 'JOIN1 Test', reason: 'Joined 2027-01-10' }]);
+      const { LeaveLedgerEntry } =
+        await import('../src/modules/leave-policy/leave-ledger.model.js');
+      expect(await LeaveLedgerEntry.countDocuments()).toBe(0);
+
+      expect(await service.runMonthlyCredit({ month: '2027-01', dryRun: false })).toMatchObject({
+        entries: 5,
+      });
+      // Running again credits nobody twice.
+      expect(await service.runMonthlyCredit({ month: '2027-01', dryRun: false })).toMatchObject({
+        entries: 0,
+        alreadyDone: 5,
+      });
+      expect(await service.availableDays(contract._id, 'earned', 2027)).toBeNull();
+      expect(await service.availableDays(contract._id, 'casual', 2027)).toBe(1);
+
+      // Turning probation accrual off skips privilege leave for people on probation.
+      await service.updateLeavePolicy(importedBy, {
+        ...(await service.getLeavePolicy()),
+        creditEarnedDuringProbation: false,
+      });
+      const february = await service.runMonthlyCredit({ month: '2027-02', dryRun: true });
+      expect(february.sample.find((row) => row.name === 'PROB1 Test')?.credits).toBe(
+        '1 Casual/Sick',
+      );
+
+      // Leave page balance: configured balance + credits - leave taken.
+      await LeaveBalance.create({
+        employeeId: permanent._id,
+        leaveType: 'casual',
+        year: 2027,
+        entitledDays: 2,
+        adjustedDays: 0,
+      });
+      await leaveRequest(permanent._id, 'casual', '2027-01-20', 1);
+      expect(await service.availableDays(permanent._id, 'casual', 2027)).toBe(2);
+    });
+
+    it('blocks privilege leave on probation and for contract staff', async () => {
+      const service = await import('../src/modules/leave-policy/leave-policy.service.js');
+      await expect(
+        service.assertLeaveTypeAllowed(
+          { employmentType: 'permanent', probationStatus: 'on_probation' },
+          'earned',
+        ),
+      ).rejects.toMatchObject({ status: 409, code: 'LEAVE_TYPE_NOT_ALLOWED' });
+      await expect(
+        service.assertLeaveTypeAllowed(
+          { employmentType: 'contract', probationStatus: 'confirmed' },
+          'earned',
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+      await expect(
+        service.assertLeaveTypeAllowed(
+          { employmentType: 'permanent', probationStatus: 'confirmed' },
+          'earned',
+        ),
+      ).resolves.toBeUndefined();
+      const rules = await service.leaveRulesFor({
+        employmentType: 'permanent',
+        probationStatus: 'on_probation',
+        probationEndDate: '2027-02-01',
+      });
+      expect(rules.blocked).toEqual([
+        {
+          leaveType: 'earned',
+          reason: 'Privilege leave is available after probation is confirmed',
+        },
+      ]);
+
+      // Probation ends automatically on its end date.
+      const trainee = await employee('TRAIN');
+      await Employee.updateOne(
+        { _id: trainee._id },
+        { probationStatus: 'on_probation', probationEndDate: '2026-11-20' },
+      );
+      expect(await service.confirmEndedProbations(new Date('2026-11-21T00:00:00Z'))).toEqual({
+        confirmed: 1,
+      });
+      expect((await Employee.findById(trainee._id).lean())?.probationStatus).toBe('confirmed');
+    });
+
+    it('grants comp off and expires only the unused, oldest part', async () => {
+      const service = await import('../src/modules/leave-policy/leave-policy.service.js');
+      const person = await employee('COMP9');
+      const first = await service.grantCompOff(
+        {
+          employeeId: String(person._id),
+          workedDate: '2026-08-01',
+          days: 1,
+          reason: 'Release weekend',
+        },
+        admin,
+        new Date('2026-08-03T06:00:00Z'),
+      );
+      // Default expiry: 90 days after the day worked.
+      expect(first).toMatchObject({ kind: 'comp_off_grant', days: 1, expiresOn: '2026-10-30' });
+      await expect(
+        service.grantCompOff(
+          { employeeId: String(person._id), workedDate: '2026-08-01', days: 1, reason: 'Again' },
+          admin,
+          new Date('2026-08-03T06:00:00Z'),
+        ),
+      ).rejects.toMatchObject({ status: 409, code: 'COMP_OFF_EXISTS' });
+      await service.grantCompOff(
+        {
+          employeeId: String(person._id),
+          workedDate: '2026-10-10',
+          days: 1,
+          reason: 'Delivery Saturday',
+        },
+        admin,
+        new Date('2026-10-12T06:00:00Z'),
+      );
+      await leaveRequest(person._id, 'comp_off', '2026-10-15', 0.5);
+      expect(await service.availableDays(person._id, 'comp_off', 2026)).toBe(1.5);
+
+      // On 1 Nov the first grant has expired: half of it was used, half lapses.
+      expect(await service.processCompOffExpiry(new Date('2026-11-01T06:00:00Z'))).toEqual({
+        expired: 1,
+      });
+      expect(await service.availableDays(person._id, 'comp_off', 2026)).toBe(1);
+      // Processing again changes nothing.
+      expect(await service.processCompOffExpiry(new Date('2026-11-02T06:00:00Z'))).toEqual({
+        expired: 0,
+      });
+      const history = await service.listLedger({ employeeId: String(person._id) });
+      expect(history.map((entry) => [entry.kind, entry.days])).toEqual([
+        ['comp_off_expiry', -0.5],
+        ['comp_off_grant', 1],
+        ['comp_off_grant', 1],
+      ]);
+    });
+
+    it('closes the year: casual lapses, privilege carries up to the cap, comp off carries', async () => {
+      const service = await import('../src/modules/leave-policy/leave-policy.service.js');
+      await service.updateLeavePolicy(importedBy, {
+        ...(await service.getLeavePolicy()),
+        earnedCarryForwardCap: 3,
+      });
+      const person = await employee('YEAR1');
+      await LeaveBalance.create([
+        {
+          employeeId: person._id,
+          leaveType: 'casual',
+          year: 2026,
+          entitledDays: 4,
+          adjustedDays: 0,
+        },
+        {
+          employeeId: person._id,
+          leaveType: 'earned',
+          year: 2026,
+          entitledDays: 6,
+          adjustedDays: 0,
+        },
+      ]);
+      await leaveRequest(person._id, 'casual', '2026-06-01', 1);
+      await service.grantCompOff(
+        {
+          employeeId: String(person._id),
+          workedDate: '2026-12-20',
+          days: 1,
+          reason: 'Year-end release',
+        },
+        admin,
+        new Date('2026-12-21T06:00:00Z'),
+      );
+
+      expect(await service.runYearEnd(2026)).toMatchObject({ employees: 1 });
+      expect(await service.availableDays(person._id, 'casual', 2026)).toBe(0);
+      expect(await service.availableDays(person._id, 'casual', 2027)).toBeNull();
+      expect(await service.availableDays(person._id, 'earned', 2027)).toBe(3);
+      expect(await service.availableDays(person._id, 'comp_off', 2027)).toBe(1);
+      // Idempotent.
+      expect((await service.runYearEnd(2026)).entries).toBe(0);
+    });
+
+    it('shows each person on the overview and updates employment in bulk', async () => {
+      const service = await import('../src/modules/leave-policy/leave-policy.service.js');
+      const permanent = await employee('OVR01');
+      const contract = await employee('OVR02');
+      expect(
+        await service.updateEmployment(
+          {
+            employeeIds: [String(contract._id)],
+            employmentType: 'contract',
+            probationStatus: 'on_probation',
+            probationEndDate: '2027-06-30',
+          },
+          importedBy,
+        ),
+      ).toEqual({ updated: 1 });
+      await service.runMonthlyCredit({
+        month: '2027-01',
+        dryRun: false,
+        employeeIds: [String(permanent._id)],
+      });
+
+      const overview = await service.leavePolicyOverview('2027-01');
+      const row = (id: unknown) =>
+        overview.people.find((person) => person.employeeId === String(id))!;
+      expect(row(permanent._id)).toMatchObject({
+        employmentType: 'permanent',
+        balances: { casual: 1, earned: 1, comp_off: null },
+        month: { casual: 1, earned: 1, status: 'credited' },
+        blockedLeaveTypes: [],
+      });
+      expect(row(contract._id)).toMatchObject({
+        employmentType: 'contract',
+        probationStatus: 'on_probation',
+        probationEndDate: '2027-06-30',
+        month: { casual: 1, earned: 0, status: 'will_credit' },
+        blockedLeaveTypes: ['earned'],
+      });
+    });
+
+    it('credits a group and skips people whose policy does not allow the type', async () => {
+      const service = await import('../src/modules/leave-policy/leave-policy.service.js');
+      const permanent = await employee('GRP01');
+      const contract = await employee('GRP02');
+      await Employee.updateOne({ _id: contract._id }, { employmentType: 'contract' });
+      const preview = await service.bulkCredit(
+        {
+          leaveType: 'earned',
+          days: 2,
+          audience: { type: 'all' },
+          reason: 'Festival bonus leave',
+          dryRun: true,
+        },
+        admin,
+      );
+      expect(preview).toMatchObject({ employees: 1, totalDays: 2 });
+      expect(preview.skipped).toEqual([
+        { name: 'GRP02 Test', reason: 'Not available to contract employees' },
+      ]);
+      await service.bulkCredit(
+        {
+          leaveType: 'earned',
+          days: 2,
+          audience: { type: 'all' },
+          reason: 'Festival bonus leave',
+          dryRun: false,
+        },
+        admin,
+        new Date('2026-11-27T06:00:00Z'),
+      );
+      expect(await service.availableDays(permanent._id, 'earned', 2026)).toBe(2);
+      const { Notification } = await import('../src/modules/notifications/notification.model.js');
+      expect(
+        await Notification.countDocuments({
+          recipientEmployeeId: permanent._id,
+          kind: 'leave_credit',
+        }),
+      ).toBe(1);
+    });
+
+    it('applies grid edits and CSV rows: details, balance targets, and row errors', async () => {
+      const service = await import('../src/modules/leave-policy/leave-policy.service.js');
+      const asha = await employee('SHT01');
+      const ravi = await employee('SHT02');
+      await leaveRequest(asha._id, 'casual', '2027-02-02', 1);
+      await service.bulkCredit(
+        {
+          leaveType: 'casual',
+          days: 3,
+          audience: { type: 'employees', employeeIds: [String(asha._id)] },
+          reason: 'Opening balance',
+          dryRun: false,
+        },
+        admin,
+        new Date('2027-01-05T06:00:00Z'),
+      );
+      expect(await service.availableDays(asha._id, 'casual', 2027)).toBe(2);
+
+      const request = {
+        year: 2027,
+        rows: [
+          { line: 2, employeeCode: 'sht01', balances: { casual: 5, comp_off: 1 } },
+          {
+            line: 3,
+            employeeId: String(ravi._id),
+            employmentType: 'contract' as const,
+            balances: { earned: 2 },
+          },
+          { line: 4, employeeCode: 'NOPE' },
+          { line: 5, employeeCode: 'SHT01', joiningDate: '2027-01-01' },
+          {
+            line: 6,
+            employeeCode: 'SHT02',
+            probationStatus: 'on_probation' as const,
+            probationEndDate: '2027-06-30',
+          },
+        ],
+      };
+      const preview = await service.applyLeaveSheet({ ...request, dryRun: true }, admin);
+      expect(
+        preview.changes.map((change) => [change.line, change.field, change.from, change.to]),
+      ).toEqual([
+        [2, 'casual', 2, 5],
+        [2, 'comp_off', null, 1],
+      ]);
+      expect(preview.errors.map((error) => error.line)).toEqual([4, 5, 6, 3]);
+      expect(preview.errors.find((error) => error.line === 3)!.message).toMatch(/Contract/);
+      expect(await service.availableDays(asha._id, 'casual', 2027)).toBe(2);
+
+      await expect(service.applyLeaveSheet({ ...request, dryRun: false }, admin)).rejects.toThrow(
+        /reason/,
+      );
+      await service.applyLeaveSheet(
+        {
+          year: 2027,
+          reason: 'Corrected after audit',
+          dryRun: false,
+          rows: [
+            ...request.rows.slice(0, 1),
+            {
+              employeeId: String(ravi._id),
+              employmentType: 'contract',
+              probationStatus: 'on_probation',
+              probationEndDate: '2027-06-30',
+            },
+          ],
+        },
+        admin,
+      );
+      expect(await service.availableDays(asha._id, 'casual', 2027)).toBe(5);
+      expect(await service.availableDays(asha._id, 'comp_off', 2027)).toBe(1);
+      expect(
+        await Employee.findById(ravi._id)
+          .lean()
+          .then((doc) => [doc!.employmentType, doc!.probationStatus, doc!.probationEndDate]),
+      ).toEqual(['contract', 'on_probation', '2027-06-30']);
+      const adjustments = await service.listLedger({
+        employeeId: String(asha._id),
+        kinds: ['balance_adjustment'],
+        limit: 10,
+      });
+      expect(
+        adjustments.map((entry) => [entry.leaveType, entry.days, entry.reason]).sort(),
+      ).toEqual([
+        ['casual', 3, 'Corrected after audit'],
+        ['comp_off', 1, 'Corrected after audit'],
+      ]);
+
+      // Applying the same targets again changes nothing.
+      const again = await service.applyLeaveSheet(
+        { year: 2027, rows: request.rows.slice(0, 1), dryRun: true },
+        admin,
+      );
+      expect(again).toMatchObject({ changes: [], unchanged: 1 });
     });
   });
 });

@@ -1,14 +1,26 @@
 import { CssBaseline, ThemeProvider } from '@mui/material';
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import { createGnomonTheme } from './gnomon-theme';
 import { DEFAULT_THEME, palettes, themeNames, type ThemeName } from './palettes';
 
 const STORAGE_KEY = 'gnomon:theme';
+const PREVIOUS_KEY = 'gnomon:theme-before-rainbow';
 
 interface ThemeModeContextValue {
   themeName: ThemeName;
   setThemeName: (name: ThemeName) => void;
+  /** Turns Rainbow on, or back off to the theme used before it. */
+  toggleRainbow: () => void;
 }
 
 const ThemeModeContext = createContext<ThemeModeContextValue | null>(null);
@@ -39,7 +51,32 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
     }
   }, [themeName]);
 
-  const value = useMemo(() => ({ themeName, setThemeName }), [themeName]);
+  const previous = useRef<ThemeName | null>(null);
+  const toggleRainbow = useCallback(() => {
+    setThemeName((current) => {
+      if (current !== 'rainbow') {
+        previous.current = current;
+        try {
+          localStorage.setItem(PREVIOUS_KEY, current);
+        } catch {
+          // Ignore blocked storage.
+        }
+        return 'rainbow';
+      }
+      let before = previous.current;
+      try {
+        before ??= localStorage.getItem(PREVIOUS_KEY) as ThemeName | null;
+      } catch {
+        // Ignore blocked storage.
+      }
+      return before && before !== 'rainbow' && themeNames.includes(before) ? before : DEFAULT_THEME;
+    });
+  }, []);
+
+  const value = useMemo(
+    () => ({ themeName, setThemeName, toggleRainbow }),
+    [themeName, toggleRainbow],
+  );
   return (
     <ThemeModeContext.Provider value={value}>
       <ThemeProvider theme={theme}>

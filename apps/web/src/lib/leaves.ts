@@ -4,6 +4,8 @@ import type {
   LeaveApprovalRoutePreviewDto,
   LeaveBalanceDto,
   LeaveDecisionRequest,
+  LeaveLedgerEntryDto,
+  LeaveRulesDto,
   LeaveRequestDto,
   LeaveWorkCheckDto,
 } from '@gnomon/shared';
@@ -16,6 +18,8 @@ interface MyLeavesResponse {
   balances: LeaveBalanceDto[];
   holidays: HolidayDto[];
   approvalRoute: LeaveApprovalRoutePreviewDto;
+  rules?: LeaveRulesDto;
+  history?: LeaveLedgerEntryDto[];
 }
 
 interface LeaveListResponse {
@@ -65,6 +69,10 @@ export function useMyLeaves(year: number) {
     balances: query.data?.balances ?? [],
     holidays: query.data?.holidays ?? [],
     approvalRoute: query.data?.approvalRoute ?? null,
+    /** Leave types this person may not apply for, with the reason. */
+    rules: query.data?.rules ?? null,
+    /** Credits, grants, carry forward, lapses and expiries this year. */
+    history: query.data?.history ?? [],
     isLoading: query.isLoading,
     isUpdating: create.isPending || cancel.isPending,
     error: query.error ?? create.error ?? cancel.error,

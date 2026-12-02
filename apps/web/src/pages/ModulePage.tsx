@@ -25,6 +25,7 @@ import { AttendanceDetailsPage } from './AttendanceDetailsPage';
 import { AvailabilityPage } from './AvailabilityPage';
 import { CalendarPage } from './CalendarPage';
 import { LeavePage } from './LeavePage';
+import { LeavePolicyPage } from './LeavePolicyPage';
 import { PeoplePage } from './PeoplePage';
 import { RegularisationPage } from './RegularisationPage';
 import { ShowManagementPage } from './ShowManagementPage';
@@ -74,6 +75,7 @@ export function ModulePage({ view, onNavigate }: ModulePageProps) {
     return <AdministrationPage />;
   }
   if (view === 'people') return <PeoplePage />;
+  if (view === 'leave-policy') return <LeavePolicyPage />;
   return null;
 }
 

@@ -30,6 +30,7 @@ import {
   regularisationRouter,
 } from './modules/regularisations/regularisation.routes.js';
 import { securityAdministrationRouter } from './modules/roles/security.routes.js';
+import { leavePolicyAdministrationRouter } from './modules/leave-policy/leave-policy.routes.js';
 import { ldapAdministrationRouter } from './modules/settings/ldap.routes.js';
 import { smtpAdministrationRouter } from './modules/settings/smtp.routes.js';
 import { tipsAdministrationRouter, tipsRouter } from './modules/settings/tips.routes.js';
@@ -91,6 +92,7 @@ app.use('/api/v1/administration/security', securityAdministrationRouter);
 app.use('/api/v1/administration/shifts', shiftAdministrationRouter);
 app.use('/api/v1/administration/smtp', smtpAdministrationRouter);
 app.use('/api/v1/administration/ldap', ldapAdministrationRouter);
+app.use('/api/v1/administration/leave-policy', leavePolicyAdministrationRouter);
 app.use('/api/v1/administration/tips', tipsAdministrationRouter);
 app.use('/api/v1/tips', tipsRouter);
 app.use('/api/v1/reconciliation', reconciliationRouter);

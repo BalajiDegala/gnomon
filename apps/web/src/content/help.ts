@@ -94,6 +94,9 @@ const employee: HelpGuide = {
           'Pending requests reserve balance; approved requests use it.',
           'Approved half-day leave lowers the requirement for that day to 4.5 hours.',
           'A balance shown as **Not set** has not been configured by HR yet — it is not zero.',
+          'Leave is credited on the 1st of each month. **Balance history** on the Leave page shows every credit, comp off, carry forward and expiry.',
+          'During probation, Privilege leave is credited but can be used only after confirmation. Contract employees follow their own policy.',
+          'Comp off expires (by default 3 months after the day worked); casual/sick leave lapses at year end.',
         ],
       ],
     },
@@ -209,6 +212,34 @@ const admin: HelpGuide = {
       body: [
         'Reassign any requests waiting on them, disable their account in **Access & roles**, and mark the profile **inactive** in **People**. History is kept.',
         '**Delete** in People is only for profiles created by mistake: it is refused once a person has attendance, timesheets, leave or corrections, or approves for others.',
+      ],
+    },
+    {
+      id: 'directory-sync',
+      title: 'Daily directory (AD) sync',
+      body: [
+        'In **Site preferences → Daily directory sync**, turn on the nightly sync. Every night at 02:00 everyone enabled in AD gets a Gnomon login; accounts disabled or removed in AD are disabled here (and re-enabled if they return).',
+        [
+          'Always press **Preview changes** first. Exclude service, test or shared accounts with **Exclude**, or list them under **Accounts to ignore** (a login name or a whole OU).',
+          'If a run would disable more than 10% of accounts at once, nobody is disabled and admins are notified — check the base DN and filter.',
+          'AD has no employee IDs or departments, so people added by the sync get an AD-… code: set their department, employment type and joining date in **People**.',
+        ],
+      ],
+    },
+    {
+      id: 'leave-policy-admin',
+      title: 'Leave policy, monthly credits and comp off',
+      body: [
+        'The **Leave policy** page (HR & Admin) has three tabs. **Policy settings** sets, for permanent and contract employees, the monthly Casual/Sick and Privilege credit and which leave types they may apply for, plus probation rules, the year-end rules and comp-off expiry.',
+        [
+          'Turn on **Credit leave automatically every month** and choose the first month — after the month already included in the last HRMS import, so nothing is credited twice.',
+          '**People & credits** lists everyone with type, probation, balances and what this month will credit. Filter, group, sort and pick columns; tick people (or select all) to credit the month, add leave, grant comp off or change employment and probation. Click a person to see their balance history.',
+          '**Edit in grid** turns type, probation, joining date and the three balances into cells you can type into. Enter keeps a cell and moves down; with several people ticked, one change goes to all of them. Changed cells are highlighted until you choose **Review & save**, which shows every change before anything is saved. A balance you type is the number of days the person should have; the difference is recorded in their history with your reason.',
+          '**Export CSV** downloads the people shown. Edit the file in Excel and use **Import CSV** to apply it: people are matched by employee code, blank cells change nothing, "-" clears a date, and other columns are ignored. You see every change, and any rows that cannot be used, before saving.',
+          '**History** shows every credit, grant, carry forward, lapse and expiry, with filters, grouping and CSV export.',
+          'Set each person’s **employment type**, **joining date** and **probation** on the Leave policy page or in People. Importing an HRMS balance file also sets permanent or contract from the file type.',
+          'At year end (in January) unused Casual/Sick leave lapses, Privilege leave carries forward (up to the limit, if set) and comp off carries until it expires.',
+        ],
       ],
     },
     {

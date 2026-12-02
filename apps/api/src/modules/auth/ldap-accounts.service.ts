@@ -1,3 +1,4 @@
+import { defaultLdapSyncExclusions, isExcludedFromSync, type LdapSyncResult } from '@gnomon/shared';
 import { randomBytes } from 'node:crypto';
 
 import bcrypt from 'bcryptjs';
@@ -11,7 +12,14 @@ import { Role, RoleAssignment } from '../roles/role.model.js';
 import { SecurityAuditEvent } from '../roles/security-audit.model.js';
 import { ensureSystemRoles } from '../roles/system-roles.js';
 import type { LdapSettingsDocument } from '../settings/ldap-settings.model.js';
-import type { LdapProfile } from '../settings/ldap.service.js';
+import {
+  describeLdapError,
+  listDirectoryPeople,
+  saveLdapSyncResult,
+  storedLdapSettings,
+  type DirectoryPerson,
+  type LdapProfile,
+} from '../settings/ldap.service.js';
 import { sendMail } from '../settings/smtp.service.js';
 import { User, type UserRecord } from './user.model.js';
 
@@ -194,6 +202,72 @@ async function notifyAdministrators(
   }
 }
 
+/** A new Gnomon person from a directory profile (Employee role is granted with the account). */
+async function createEmployeeFromProfile(profile: LdapProfile) {
+  const email = profile.email ?? `${profile.username}@gnomon.invalid`;
+  const fullName = profile.displayName ?? `${profile.firstName} ${profile.lastName}`.trim();
+  const created = await Employee.create({
+    employeeCode: await uniqueEmployeeCode(profile),
+    firstName: profile.firstName,
+    lastName: profile.lastName,
+    email,
+    timezone: 'Asia/Kolkata',
+    reportingManagerId: null,
+    departmentId: null,
+    locationId: null,
+    attendanceIdentity: null,
+    profileSource: 'ldap',
+    hrProfile: profile.department
+      ? {
+          source: 'users_csv',
+          userId: profile.username,
+          mailId: email,
+          fullName,
+          designation: profile.designation ?? '',
+          departmentName: profile.department,
+          leaveApprover1Name: null,
+          leaveApprover2Name: null,
+          approver1EmployeeId: null,
+          approver2EmployeeId: null,
+          emailTriggers: [],
+          importedAt: new Date(),
+        }
+      : null,
+    status: 'active',
+  });
+  return created;
+}
+
+async function createDirectoryAccount(
+  profile: LdapProfile,
+  employee: Pick<EmployeeDocument, '_id' | 'email'>,
+  createdEmployee: boolean,
+) {
+  const employeeId = employee._id;
+  // The login email must be unique; fall back to the directory email when the
+  // profile email is already used by another account.
+  const accountEmail = (await User.exists({ email: employee.email }))
+    ? (profile.email ?? `${profile.username}@gnomon.invalid`)
+    : employee.email;
+  const user = await User.create({
+    employeeId,
+    email: accountEmail,
+    passwordHash: await unusablePasswordHash(),
+    status: 'active',
+    tokenVersion: 0,
+    authSource: 'ldap',
+    ldapDn: profile.dn,
+  });
+  await grantEmployeeRole(user._id, employeeId);
+  await SecurityAuditEvent.create({
+    actorUserId: user._id,
+    targetUserId: user._id,
+    action: 'account_provisioned',
+    details: { source: 'ldap', dn: profile.dn, createdEmployee },
+  }).catch(() => undefined);
+  return user;
+}
+
 /**
  * Turns a successful directory sign-in into a Gnomon account:
  * - an existing account is linked (its password now comes from the directory);
@@ -234,64 +308,314 @@ export async function resolveLdapAccount(
         'LDAP_ACCOUNT_NOT_PROVISIONED',
       );
     }
-    const email = profile.email ?? `${profile.username}@gnomon.invalid`;
-    const fullName = profile.displayName ?? `${profile.firstName} ${profile.lastName}`.trim();
-    const created = await Employee.create({
-      employeeCode: await uniqueEmployeeCode(profile),
-      firstName: profile.firstName,
-      lastName: profile.lastName,
-      email,
-      timezone: 'Asia/Kolkata',
-      reportingManagerId: null,
-      departmentId: null,
-      locationId: null,
-      attendanceIdentity: null,
-      profileSource: 'ldap',
-      hrProfile: profile.department
-        ? {
-            source: 'users_csv',
-            userId: profile.username,
-            mailId: email,
-            fullName,
-            designation: profile.designation ?? '',
-            departmentName: profile.department,
-            leaveApprover1Name: null,
-            leaveApprover2Name: null,
-            approver1EmployeeId: null,
-            approver2EmployeeId: null,
-            emailTriggers: [],
-            importedAt: new Date(),
-          }
-        : null,
-      status: 'active',
-    });
+    const created = await createEmployeeFromProfile(profile);
     employeeId = created._id;
     createdEmployee = true;
   }
 
   const employee = await Employee.findById(employeeId).lean().exec();
   if (!employee) throw new HttpError(404, 'Employee profile not found', 'EMPLOYEE_NOT_FOUND');
-  // The login email must be unique; fall back to the directory email when the
-  // profile email is already used by another account.
-  const accountEmail = (await User.exists({ email: employee.email }))
-    ? (profile.email ?? `${profile.username}@gnomon.invalid`)
-    : employee.email;
-  const user = await User.create({
-    employeeId,
-    email: accountEmail,
-    passwordHash: await unusablePasswordHash(),
-    status: 'active',
-    tokenVersion: 0,
-    authSource: 'ldap',
-    ldapDn: profile.dn,
-  });
-  await grantEmployeeRole(user._id, employeeId);
-  await SecurityAuditEvent.create({
-    actorUserId: user._id,
-    targetUserId: user._id,
-    action: 'account_provisioned',
-    details: { source: 'ldap', dn: profile.dn, createdEmployee },
-  }).catch(() => undefined);
+  const user = await createDirectoryAccount(profile, employee, createdEmployee);
   await notifyAdministrators(settings, user, employee, createdEmployee);
   return User.findById(user._id).select('+passwordHash').orFail().exec();
+}
+
+// ---------------------------------------------------------------------------
+// Daily directory sync
+
+const SAMPLE = 15;
+/** Never disable more than this share of directory accounts in one run. */
+const MAX_DEACTIVATION_SHARE = 0.1;
+const MIN_DEACTIVATION_LIMIT = 5;
+
+function personName(
+  profile: Pick<LdapProfile, 'displayName' | 'firstName' | 'lastName' | 'username'>,
+) {
+  return (
+    profile.displayName ?? (`${profile.firstName} ${profile.lastName}`.trim() || profile.username)
+  );
+}
+
+/**
+ * Brings Gnomon in line with the directory:
+ * - every enabled directory person gets a Gnomon person and an account with the
+ *   Employee role (existing people are matched, never duplicated);
+ * - accounts whose directory entry is disabled or gone are disabled, and
+ *   re-enabled if the entry comes back. A run that would disable more than 10%
+ *   of directory accounts at once disables nobody and reports it instead.
+ * People who were never linked to the directory (local accounts such as the
+ * built-in administrator) are never touched.
+ */
+export async function syncDirectory(
+  options: { dryRun: boolean },
+  now = new Date(),
+): Promise<LdapSyncResult> {
+  const result: LdapSyncResult = {
+    at: now.toISOString(),
+    dryRun: options.dryRun,
+    ok: false,
+    message: '',
+    directoryUsers: 0,
+    created: 0,
+    linked: 0,
+    updated: 0,
+    deactivated: 0,
+    reactivated: 0,
+    heldBack: 0,
+    skipped: [],
+    samples: { created: [], linked: [], deactivated: [], reactivated: [] },
+    excludedCount: 0,
+  };
+  const sample = (key: keyof LdapSyncResult['samples'], name: string, username: string) => {
+    // Everyone who would be added is listed, so admins can exclude accounts first.
+    const cap = key === 'created' ? 500 : SAMPLE;
+    if (result.samples[key].length < cap) result.samples[key].push({ name, username });
+  };
+
+  const settings = await storedLdapSettings();
+  if (!settings) {
+    result.message = 'Directory settings are not saved yet';
+    return result;
+  }
+  let people: DirectoryPerson[];
+  try {
+    people = await listDirectoryPeople(settings);
+  } catch (error) {
+    result.message = `Could not read the directory: ${describeLdapError(error)}`;
+    if (!options.dryRun) await saveLdapSyncResult(result);
+    return result;
+  }
+  result.directoryUsers = people.length;
+  if (people.length === 0) {
+    result.message = 'The directory returned nobody for this search; nothing was changed';
+    if (!options.dryRun) await saveLdapSyncResult(result);
+    return result;
+  }
+
+  const enabledDns = new Set<string>();
+  const keptUserIds = new Set<string>();
+  const createdPeople: string[] = [];
+  const excluded = settings.sync?.excluded ?? defaultLdapSyncExclusions;
+
+  for (const person of people) {
+    if (!isExcludedFromSync(person, excluded)) continue;
+    // Excluded accounts are left exactly as they are.
+    result.excludedCount += 1;
+    enabledDns.add(person.dn.toLowerCase());
+  }
+
+  for (const person of people.filter(
+    (candidate) => !candidate.disabled && !isExcludedFromSync(candidate, excluded),
+  )) {
+    const name = personName(person);
+    enabledDns.add(person.dn.toLowerCase());
+    let existing: Awaited<ReturnType<typeof findExistingPerson>>;
+    try {
+      existing = await findExistingPerson(person);
+    } catch (error) {
+      result.skipped.push({
+        name,
+        reason: error instanceof Error ? error.message : 'Could not be matched',
+      });
+      continue;
+    }
+
+    if (existing.user) {
+      keptUserIds.add(String(existing.user._id));
+      if (existing.user.status !== 'active') {
+        if (existing.user.deactivatedBySync) {
+          result.reactivated += 1;
+          sample('reactivated', name, person.username);
+          if (!options.dryRun) {
+            existing.user.status = 'active';
+            existing.user.deactivatedBySync = false;
+            existing.user.authSource = 'ldap';
+            existing.user.ldapDn = person.dn;
+            await existing.user.save();
+            await Employee.updateOne(
+              { _id: existing.user.employeeId },
+              { $set: { status: 'active' } },
+            ).exec();
+          }
+        } else {
+          result.skipped.push({ name, reason: 'Account disabled in Gnomon by an administrator' });
+        }
+        continue;
+      }
+      if (existing.user.authSource !== 'ldap' || existing.user.ldapDn !== person.dn) {
+        result.linked += 1;
+        sample('linked', name, person.username);
+        if (!options.dryRun) {
+          existing.user.authSource = 'ldap';
+          existing.user.ldapDn = person.dn;
+          await existing.user.save();
+        }
+      }
+      if (await refreshDirectoryProfile(existing.user.employeeId, person, options.dryRun)) {
+        result.updated += 1;
+      }
+      continue;
+    }
+
+    if (existing.employeeId) {
+      const employee = await Employee.findById(existing.employeeId).lean().exec();
+      if (!employee || employee.status !== 'active') {
+        result.skipped.push({ name, reason: 'Profile is inactive in Gnomon' });
+        continue;
+      }
+      result.linked += 1;
+      sample('linked', name, person.username);
+      if (!options.dryRun) {
+        const user = await createDirectoryAccount(person, employee, false);
+        keptUserIds.add(String(user._id));
+      }
+      continue;
+    }
+
+    result.created += 1;
+    sample('created', name, person.username);
+    createdPeople.push(name);
+    if (!options.dryRun) {
+      const employee = await createEmployeeFromProfile(person);
+      const user = await createDirectoryAccount(person, employee, true);
+      keptUserIds.add(String(user._id));
+    }
+  }
+
+  // Directory accounts that are disabled or no longer found.
+  const linkedAccounts = await User.find({ authSource: 'ldap', status: 'active' }).exec();
+  const toDisable = linkedAccounts.filter(
+    (user) =>
+      !keptUserIds.has(String(user._id)) &&
+      !(user.ldapDn && enabledDns.has(user.ldapDn.toLowerCase())),
+  );
+  const limit = Math.max(
+    MIN_DEACTIVATION_LIMIT,
+    Math.ceil(linkedAccounts.length * MAX_DEACTIVATION_SHARE),
+  );
+  const disabledNames: string[] = [];
+  if (toDisable.length > limit) {
+    result.heldBack = toDisable.length;
+  } else {
+    const employees = await Employee.find({
+      _id: { $in: toDisable.map((user) => user.employeeId) },
+    })
+      .select({ firstName: 1, lastName: 1, 'hrProfile.fullName': 1 })
+      .lean()
+      .exec();
+    const nameById = new Map(
+      employees.map((employee) => [
+        String(employee._id),
+        employee.hrProfile?.fullName ?? `${employee.firstName} ${employee.lastName}`.trim(),
+      ]),
+    );
+    for (const user of toDisable) {
+      const name = nameById.get(String(user.employeeId)) ?? user.email;
+      result.deactivated += 1;
+      sample('deactivated', name, user.ldapDn?.match(/^CN=([^,]+)/i)?.[1] ?? user.email);
+      disabledNames.push(name);
+      if (options.dryRun) continue;
+      user.status = 'inactive';
+      user.deactivatedBySync = true;
+      user.tokenVersion += 1;
+      await user.save();
+      await Employee.updateOne({ _id: user.employeeId }, { $set: { status: 'inactive' } }).exec();
+      await SecurityAuditEvent.create({
+        actorUserId: user._id,
+        targetUserId: user._id,
+        action: 'account_updated',
+        details: { source: 'ldap_sync', change: 'disabled', dn: user.ldapDn },
+      }).catch(() => undefined);
+    }
+  }
+
+  result.ok = true;
+  result.message = [
+    `${result.created} added`,
+    `${result.linked} linked`,
+    `${result.deactivated} disabled`,
+    `${result.reactivated} re-enabled`,
+    ...(result.heldBack
+      ? [
+          `${result.heldBack} not disabled: more than ${Math.round(MAX_DEACTIVATION_SHARE * 100)}% of directory accounts at once — check the base DN and filter`,
+        ]
+      : []),
+  ].join(', ');
+
+  if (!options.dryRun) {
+    await saveLdapSyncResult(result);
+    await notifySyncChanges(result, createdPeople, disabledNames);
+  }
+  return result;
+}
+
+/** Keeps directory-created profiles' name and department in line with the directory. */
+async function refreshDirectoryProfile(
+  employeeId: Types.ObjectId,
+  person: LdapProfile,
+  dryRun: boolean,
+): Promise<boolean> {
+  const employee = await Employee.findById(employeeId).lean().exec();
+  if (!employee || employee.profileSource !== 'ldap') return false;
+  const set: Record<string, unknown> = {};
+  if (person.firstName && person.firstName !== employee.firstName) set.firstName = person.firstName;
+  if (person.lastName && person.lastName !== employee.lastName) set.lastName = person.lastName;
+  if (employee.hrProfile) {
+    if (person.department && person.department !== employee.hrProfile.departmentName) {
+      set['hrProfile.departmentName'] = person.department;
+    }
+    if (person.designation && person.designation !== employee.hrProfile.designation) {
+      set['hrProfile.designation'] = person.designation;
+    }
+    const fullName = person.displayName ?? `${person.firstName} ${person.lastName}`.trim();
+    if (fullName !== employee.hrProfile.fullName) set['hrProfile.fullName'] = fullName;
+  }
+  if (Object.keys(set).length === 0) return false;
+  if (!dryRun) await Employee.updateOne({ _id: employeeId }, { $set: set }).exec();
+  return true;
+}
+
+async function notifySyncChanges(result: LdapSyncResult, added: string[], disabled: string[]) {
+  if (!added.length && !disabled.length && !result.heldBack && !result.reactivated) return;
+  try {
+    const recipients = await administratorRecipients();
+    const list = (names: string[]) =>
+      names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
+    const message = [
+      added.length ? `Added: ${list(added)}.` : '',
+      disabled.length ? `Disabled: ${list(disabled)}.` : '',
+      result.reactivated ? `Re-enabled: ${result.reactivated}.` : '',
+      result.heldBack
+        ? `${result.heldBack} accounts were NOT disabled because that is too many at once; check the directory settings.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 500);
+    const key = `ldap-sync:${result.at}`;
+    await Notification.bulkWrite(
+      recipients.map((recipient) => ({
+        updateOne: {
+          filter: { dedupeKey: `${key}:${String(recipient.employeeId)}` },
+          update: {
+            $setOnInsert: {
+              recipientEmployeeId: recipient.employeeId,
+              kind: 'user_provisioned' as const,
+              entityType: 'user' as const,
+              entityId: recipient.employeeId,
+              dedupeKey: `${key}:${String(recipient.employeeId)}`,
+              title: 'Directory sync changed people',
+              message,
+              href: '/people',
+              readAt: null,
+            },
+          },
+          upsert: true,
+        },
+      })),
+      { ordered: false },
+    );
+  } catch (error) {
+    logger.warn({ error }, 'Could not notify administrators about the directory sync');
+  }
 }

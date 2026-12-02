@@ -208,6 +208,7 @@ export const LeaveBalanceAdministrationDtoSchema = z.object({
   year: z.number().int(),
   entitledDays: z.number().nonnegative(),
   adjustedDays: z.number(),
+  creditedDays: z.number().default(0),
   pendingDays: z.number().nonnegative(),
   approvedDays: z.number().nonnegative(),
   availableDays: z.number(),

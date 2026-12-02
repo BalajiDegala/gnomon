@@ -1,4 +1,10 @@
-import type { LdapSettingsDto, TestLdapRequest, UpdateLdapSettingsRequest } from '@gnomon/shared';
+import type {
+  LdapSettingsDto,
+  LdapSyncResult,
+  TestLdapRequest,
+  UpdateLdapSettingsRequest,
+  UpdateLdapSyncRequest,
+} from '@gnomon/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useAuth } from './auth';
@@ -34,6 +40,27 @@ export function useLdapSettings() {
       }),
     onSuccess: (response) => queryClient.setQueryData(queryKey, response),
   });
+  const saveSync = useMutation({
+    mutationFn: (input: UpdateLdapSyncRequest) =>
+      request<LdapResponse>('/api/v1/administration/ldap/sync', {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }),
+    onSuccess: (response) => queryClient.setQueryData(queryKey, response),
+  });
+  const runSync = useMutation({
+    mutationFn: (dryRun: boolean) =>
+      request<{ result: LdapSyncResult }>('/api/v1/administration/ldap/sync/run', {
+        method: 'POST',
+        body: JSON.stringify({ dryRun }),
+      }).then((body) => body.result),
+    onSuccess: (result) => {
+      if (!result.dryRun) {
+        void queryClient.invalidateQueries({ queryKey });
+        void queryClient.invalidateQueries({ queryKey: ['employees'] });
+      }
+    },
+  });
   return {
     canManage,
     settings: query.data?.ldap,
@@ -41,5 +68,7 @@ export function useLdapSettings() {
     loadError: query.error,
     save,
     test,
+    saveSync,
+    runSync,
   };
 }

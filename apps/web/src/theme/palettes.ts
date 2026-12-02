@@ -3,7 +3,9 @@
  * from paired shadows (neumorphism.io rule: dark shadow = base darkened ~15%,
  * light shadow = base lightened ~15%). Colour is used only as small hints.
  */
-export const themeNames = ['light', 'slate', 'dark'] as const;
+export const themeNames = ['light', 'slate', 'dark', 'rainbow'] as const;
+/** Themes on the header switch; Rainbow is chosen from the user menu. */
+export const switcherThemeNames = ['light', 'slate', 'dark'] as const;
 export type ThemeName = (typeof themeNames)[number];
 export const DEFAULT_THEME: ThemeName = 'slate';
 
@@ -11,6 +13,7 @@ export const themeLabels: Record<ThemeName, string> = {
   light: 'Light',
   slate: 'Slate',
   dark: 'Studio dark',
+  rainbow: 'Rainbow',
 };
 
 export interface GnomonPalette {
@@ -37,6 +40,8 @@ export interface GnomonPalette {
   pn: string;
   off: string;
   nr: string;
+  /** Rainbow gradient used for accents (bars, header stripe, primary buttons). */
+  rainbow?: string;
 }
 
 export const palettes: Record<ThemeName, GnomonPalette> = {
@@ -112,6 +117,33 @@ export const palettes: Record<ThemeName, GnomonPalette> = {
     off: '#b9a8f5',
     nr: '#9ca6b0',
   },
+  // Soft blush base with rainbow accents. Text colours keep at least 5:1 on the base.
+  rainbow: {
+    mode: 'light',
+    base: '#fbeef5',
+    fg: '#2a1530',
+    muted: '#583a60',
+    faint: '#74597c',
+    line: 'rgba(110,40,100,0.17)',
+    border: 'rgba(110,40,100,0.16)',
+    hi: '#ffffff',
+    lo: '#dcbccf',
+    convexTop: '#fff7fb',
+    convexBottom: '#efdbe6',
+    accent: '#c2418f',
+    accentText: '#8a2163',
+    accentFg: '#ffffff',
+    danger: '#9e2c46',
+    pr: '#2b6443',
+    pt: '#6f4a12',
+    ab: '#9e2c46',
+    lv: '#33538a',
+    pn: '#62379a',
+    off: '#5a4596',
+    nr: '#564f5c',
+    rainbow:
+      'linear-gradient(90deg, #ff6b9d 0%, #ff9f68 18%, #ffd166 34%, #6fd08c 52%, #5ab8f0 70%, #9b7bf0 86%, #e27bd8 100%)',
+  },
 };
 
 /** CSS custom properties for one palette; components read these as var(--g-*). */
@@ -141,6 +173,7 @@ export function paletteVariables(palette: GnomonPalette): Record<string, string>
     '--g-pn': palette.pn,
     '--g-off': palette.off,
     '--g-nr': palette.nr,
+    '--g-rainbow': palette.rainbow ?? palette.accent,
     // Light tints keep status text above 5:1 on top of them.
     '--g-pr-soft': soft(palette.pr, 11),
     '--g-pt-soft': soft(palette.pt, 11),

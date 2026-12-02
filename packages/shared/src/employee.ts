@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { EmploymentTypeSchema, ProbationStatusSchema } from './leave-policy.js';
+
 const ObjectIdStringSchema = z.string().regex(/^[a-f\d]{24}$/i, 'A valid identifier is required');
 
 export const EmployeeStatusSchema = z.enum(['active', 'inactive']);
@@ -71,6 +73,10 @@ export const EmployeeDirectoryItemDtoSchema = z.object({
   hrProfile: EmployeeHrProfileDtoSchema.nullable(),
   attendanceIdentity: EmployeeAttendanceIdentityDtoSchema.nullable(),
   reportingManager: EmployeeReferenceDtoSchema.nullable(),
+  employmentType: EmploymentTypeSchema,
+  joiningDate: z.string().date().nullable(),
+  probationStatus: ProbationStatusSchema,
+  probationEndDate: z.string().date().nullable(),
   location: z
     .object({
       id: z.string(),
@@ -145,6 +151,10 @@ export const UpdateEmployeeRequestSchema = z
     status: EmployeeStatusSchema.optional(),
     departmentName: z.string().trim().min(1).max(120).optional(),
     designation: z.string().trim().max(120).optional(),
+    employmentType: EmploymentTypeSchema.optional(),
+    joiningDate: z.string().date().nullable().optional(),
+    probationStatus: ProbationStatusSchema.optional(),
+    probationEndDate: z.string().date().nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'At least one employee field is required',

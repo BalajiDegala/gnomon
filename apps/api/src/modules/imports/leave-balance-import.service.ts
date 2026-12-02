@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
 import { Employee } from '../employees/employee.model.js';
+import { ledgerTotals, recordBalanceImport } from '../leave-policy/leave-policy.service.js';
 import { LeaveBalance, LeaveRequest } from '../leaves/leave.model.js';
 import { parseLeaveBalanceWorkbook } from './leave-balance-workbook.parser.js';
 
@@ -65,6 +66,7 @@ export async function importLeaveBalanceWorkbook(
     usage.map((row) => [`${String(row._id.employeeId)}\u001f${row._id.leaveType}`, row.total]),
   );
 
+  const credited = await ledgerTotals([...employeeIdByCode.values()], year);
   const note = `Imported from ${input.fileName}${parsed.asOfLabel ? ` (${parsed.asOfLabel})` : ''}`
     .replace(/\s+/g, ' ')
     .slice(0, 500);
@@ -73,7 +75,12 @@ export async function importLeaveBalanceWorkbook(
     const employeeId = employeeIdByCode.get(entry.employeeCode);
     if (!employeeId) return [];
     // Offset leave already pending/approved in the app so `available` equals the sheet.
-    const total = entry.days + (usedDays.get(`${String(employeeId)}\u001f${entry.leaveType}`) ?? 0);
+    // Ledger credits for the year (monthly credits, comp off...) are already part
+    // of the sheet's figure, so they are offset too.
+    const total =
+      entry.days +
+      (usedDays.get(`${String(employeeId)}\u001f${entry.leaveType}`) ?? 0) -
+      (credited.get(`${String(employeeId)}|${entry.leaveType}`) ?? 0);
     return [
       {
         updateOne: {
@@ -93,6 +100,21 @@ export async function importLeaveBalanceWorkbook(
   });
 
   if (operations.length > 0) await LeaveBalance.bulkWrite(operations, { ordered: false });
+
+  // The file says which employment type these people have (permanent HRMS
+  // report or contract consultants sheet); leave rules follow it.
+  await Employee.updateMany(
+    { _id: { $in: [...employeeIdByCode.values()] } },
+    { $set: { employmentType: parsed.format } },
+  ).exec();
+  await recordBalanceImport(
+    parsed.entries.flatMap((entry) => {
+      const employeeId = employeeIdByCode.get(entry.employeeCode);
+      return employeeId ? [{ employeeId, leaveType: entry.leaveType, year, days: entry.days }] : [];
+    }),
+    note,
+    { userId: input.importedBy, name: null },
+  );
 
   const updatedEmployees = new Set(
     parsed.entries

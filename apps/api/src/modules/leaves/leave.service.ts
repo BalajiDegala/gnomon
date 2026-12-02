@@ -21,6 +21,12 @@ import {
 import { listApplicableHolidays } from '../policies/holiday-applicability.service.js';
 import { DepartmentApprovalPolicy } from '../policies/department-approval-policy.model.js';
 import { reconcileDailyTimecard } from '../reconciliation/reconciliation.service.js';
+import {
+  assertLeaveTypeAllowed,
+  ledgerTotals,
+  leaveRulesFor,
+  listLedger,
+} from '../leave-policy/leave-policy.service.js';
 import { LeaveBalance, LeaveRequest, type LeaveRequestDocument } from './leave.model.js';
 
 const APPROVAL_POLICY_VERSION = 'LEAVE_V1';
@@ -198,7 +204,7 @@ export function canApproveLeave(user: AuthUser, employee: EmployeeDocument): boo
 }
 
 async function buildBalances(employeeId: string, year: number): Promise<LeaveBalanceDto[]> {
-  const [configured, requests] = await Promise.all([
+  const [configured, requests, ledger] = await Promise.all([
     LeaveBalance.find({ employeeId, year }).lean().exec(),
     LeaveRequest.find({
       employeeId,
@@ -208,10 +214,12 @@ async function buildBalances(employeeId: string, year: number): Promise<LeaveBal
       .select({ leaveType: 1, requestedDays: 1, status: 1 })
       .lean()
       .exec(),
+    ledgerTotals([new Types.ObjectId(employeeId)], year),
   ]);
   const configuredByType = new Map(configured.map((balance) => [balance.leaveType, balance]));
 
   return leaveTypes.map((leaveType) => {
+    const credited = ledger.get(`${employeeId}|${leaveType}`);
     const balance = leaveType === 'unpaid' ? undefined : configuredByType.get(leaveType);
     const pendingDays = requests
       .filter(
@@ -223,12 +231,17 @@ async function buildBalances(employeeId: string, year: number): Promise<LeaveBal
     const approvedDays = requests
       .filter((request) => request.leaveType === leaveType && request.status === 'approved')
       .reduce((total, request) => total + request.requestedDays, 0);
-    const entitlement = balance ? balance.entitledDays + balance.adjustedDays : null;
+    // Ledger credits (monthly credit, comp off, carry forward...) add to the configured balance.
+    const entitlement =
+      balance || credited !== undefined
+        ? (balance ? balance.entitledDays + balance.adjustedDays : 0) + (credited ?? 0)
+        : null;
     return {
       leaveType,
       year,
       entitledDays: balance?.entitledDays ?? null,
       adjustedDays: balance?.adjustedDays ?? null,
+      creditedDays: credited ?? 0,
       pendingDays,
       approvedDays,
       availableDays: entitlement === null ? null : entitlement - pendingDays - approvedDays,
@@ -249,16 +262,20 @@ export async function listMyLeaves(user: AuthUser, year?: number) {
     .sort({ submittedAt: -1 })
     .lean()
     .exec();
-  const [balances, holidays, approvalRoute] = await Promise.all([
+  const [balances, holidays, approvalRoute, rules, history] = await Promise.all([
     buildBalances(user.employeeId, selectedYear),
     listApplicableHolidays(user.employeeId, `${selectedYear}-01-01`, `${selectedYear}-12-31`),
     previewLeaveApprovalRoute(employee),
+    leaveRulesFor(employee),
+    listLedger({ employeeId: user.employeeId, year: selectedYear, limit: 100 }),
   ]);
   return {
     requests: requests.map((request) => toDto(request, employee)),
     balances,
     holidays,
     approvalRoute,
+    rules,
+    history,
   };
 }
 
@@ -270,6 +287,8 @@ export async function createLeave(
   await ensureIndexes();
   const employee = await Employee.findOne({ _id: user.employeeId, status: 'active' }).lean().exec();
   if (!employee) throw new HttpError(404, 'Employee profile not found', 'EMPLOYEE_NOT_FOUND');
+  // Employment type and probation decide which leave types may be used.
+  await assertLeaveTypeAllowed(employee, input.leaveType);
   const holidays = await listApplicableHolidays(user.employeeId, input.startDate, input.endDate);
   const window = calculateLeaveWindow(input, new Set(holidays.map((holiday) => holiday.date)));
   const policy = employee.hrProfile?.departmentName

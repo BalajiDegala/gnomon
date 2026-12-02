@@ -66,6 +66,8 @@ export const LeaveBalanceDtoSchema = z.object({
   year: z.number().int(),
   entitledDays: z.number().nonnegative().nullable(),
   adjustedDays: z.number().nullable(),
+  /** Credits, grants, carry forward, lapses and expiries from the leave ledger. */
+  creditedDays: z.number().default(0),
   pendingDays: z.number().nonnegative(),
   approvedDays: z.number().nonnegative(),
   availableDays: z.number().nullable(),

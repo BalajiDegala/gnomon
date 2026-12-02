@@ -42,6 +42,13 @@ export interface EmployeeDocument {
   status: 'active' | 'inactive';
   /** How availability is shown to colleagues; see the availability module. */
   availabilityMode?: 'auto' | 'busy' | 'available';
+  /** Drives leave policy; contract staff follow a different policy. */
+  employmentType?: 'permanent' | 'contract';
+  /** YYYY-MM-DD; monthly leave credits start from the month after joining. */
+  joiningDate?: string | null;
+  probationStatus?: 'on_probation' | 'confirmed';
+  /** YYYY-MM-DD; probation is confirmed automatically on this date. */
+  probationEndDate?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -118,6 +125,14 @@ const employeeSchema = new Schema<EmployeeDocument>(
       enum: ['auto', 'busy', 'available'],
       default: 'auto',
     },
+    employmentType: { type: String, enum: ['permanent', 'contract'], default: 'permanent' },
+    joiningDate: { type: String, default: null, match: /^\d{4}-\d{2}-\d{2}$/ },
+    probationStatus: {
+      type: String,
+      enum: ['on_probation', 'confirmed'],
+      default: 'confirmed',
+    },
+    probationEndDate: { type: String, default: null, match: /^\d{4}-\d{2}-\d{2}$/ },
   },
   { timestamps: true },
 );

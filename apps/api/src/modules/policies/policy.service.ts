@@ -19,6 +19,7 @@ import {
   Location,
   type LocationDocument,
 } from '../employees/location.model.js';
+import { ledgerTotals } from '../leave-policy/leave-policy.service.js';
 import { LeaveBalance, LeaveRequest } from '../leaves/leave.model.js';
 import { DailyTimecard } from '../reconciliation/daily-timecard.model.js';
 import { reconcileDailyTimecard } from '../reconciliation/reconciliation.service.js';
@@ -544,7 +545,7 @@ export async function getEmployeeLeaveBalances(
 ): Promise<EmployeeLeaveBalanceAdministrationDto> {
   await ensureIndexes();
   const employee = await employeeForBalance(user, employeeCode);
-  const [configured, requests] = await Promise.all([
+  const [configured, requests, ledger] = await Promise.all([
     LeaveBalance.find({ employeeId: employee._id, year }).lean().exec(),
     LeaveRequest.find({
       employeeId: employee._id,
@@ -554,6 +555,7 @@ export async function getEmployeeLeaveBalances(
       .select({ leaveType: 1, requestedDays: 1, status: 1 })
       .lean()
       .exec(),
+    ledgerTotals([employee._id], year),
   ]);
   const configuredByType = new Map(configured.map((balance) => [balance.leaveType, balance]));
   return {
@@ -575,16 +577,19 @@ export async function getEmployeeLeaveBalances(
         .reduce((total, request) => total + request.requestedDays, 0);
       const entitledDays = balance?.entitledDays ?? 0;
       const adjustedDays = balance?.adjustedDays ?? 0;
+      const creditedDays = ledger.get(`${String(employee._id)}|${leaveType}`);
       return {
         leaveType,
         year,
         entitledDays,
         adjustedDays,
+        creditedDays: creditedDays ?? 0,
         pendingDays,
         approvedDays,
-        availableDays: entitledDays + adjustedDays - pendingDays - approvedDays,
+        availableDays:
+          entitledDays + adjustedDays + (creditedDays ?? 0) - pendingDays - approvedDays,
         note: balance?.note ?? '',
-        configured: Boolean(balance),
+        configured: Boolean(balance) || creditedDays !== undefined,
       };
     }),
   };
@@ -607,7 +612,11 @@ export async function updateEmployeeLeaveBalance(
     },
     { $group: { _id: null, total: { $sum: '$requestedDays' } } },
   ]).exec();
-  if (input.entitledDays + input.adjustedDays < (used[0]?.total ?? 0)) {
+  const credited =
+    (await ledgerTotals([employee._id], input.year)).get(
+      `${String(employee._id)}|${input.leaveType}`,
+    ) ?? 0;
+  if (input.entitledDays + input.adjustedDays + credited < (used[0]?.total ?? 0)) {
     throw new HttpError(
       409,
       'The configured balance cannot be lower than pending and approved leave',

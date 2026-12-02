@@ -27,6 +27,7 @@ const notificationSchema = new Schema<NotificationDocument>(
         'leave_rejected',
         'user_provisioned',
         'announcement',
+        'leave_credit',
       ],
       required: true,
     },

@@ -48,6 +48,7 @@ import { ColorfulRain } from './ColorfulRain';
 import { GnomonLogo } from './GnomonLogo';
 import { TipsCompanion } from './TipsCompanion';
 import { ThemeSwitcher } from './ThemeSwitcher';
+import { useThemeMode } from '../theme/ThemeModeProvider';
 import { confirmDiscardChanges } from '../lib/unsaved-changes';
 import {
   type AppView,
@@ -157,6 +158,7 @@ function NavigationList({ activeView, items, label, onSelect }: NavigationListPr
 export function AppShell() {
   const { user, logout } = useAuth();
   const notifications = useNotifications();
+  const { themeName, toggleRainbow } = useThemeMode();
   const myAvailability = useMyAvailability();
   const [statusAnchor, setStatusAnchor] = useState<HTMLElement | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -515,6 +517,42 @@ export function AppShell() {
                     </Box>
                   </MenuItem>
                 ))}
+                <Divider />
+                <MenuItem
+                  selected={themeName === 'rainbow'}
+                  onClick={() => {
+                    toggleRainbow();
+                    setStatusAnchor(null);
+                  }}
+                  sx={{ alignItems: 'flex-start', gap: 1, py: 1 }}
+                >
+                  <Box sx={{ width: 16, pt: 0.25 }}>
+                    {themeName === 'rainbow' && <Check size={15} />}
+                  </Box>
+                  <Box>
+                    <Typography sx={{ fontSize: 13, fontWeight: 600 }}>
+                      <Box
+                        component="span"
+                        sx={{
+                          backgroundImage:
+                            'linear-gradient(90deg, #e0457b, #e07a2f, #c99a00, #2f9e57, #2c86c9, #7b55d6, #c44cb6)',
+                          backgroundClip: 'text',
+                          WebkitBackgroundClip: 'text',
+                          color: 'transparent',
+                        }}
+                      >
+                        Rainbow
+                      </Box>
+                    </Typography>
+                    <Typography
+                      sx={{ fontSize: 11.5, color: 'text.secondary', whiteSpace: 'normal' }}
+                    >
+                      {themeName === 'rainbow'
+                        ? 'On · choose again to go back to your previous theme'
+                        : 'A soft pink theme with rainbow colours'}
+                    </Typography>
+                  </Box>
+                </MenuItem>
                 <Divider />
                 <MenuItem
                   onClick={() => {

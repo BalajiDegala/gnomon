@@ -7,6 +7,7 @@ import { env } from './config/env.js';
 import { ensureAllIndexes } from './db/ensure-indexes.js';
 import { connectDatabase, disconnectDatabase } from './db/mongoose.js';
 import { migrateLegacySickLeave } from './modules/leaves/leave-type.migration.js';
+import { startDailyMaintenanceScheduler } from './modules/jobs/daily-maintenance.job.js';
 import { startDailyAttendanceScheduler } from './modules/reconciliation/daily-attendance.job.js';
 import { ensureSystemRoles } from './modules/roles/system-roles.js';
 import { recordEvent } from './modules/system-events/system-event.service.js';
@@ -37,6 +38,7 @@ async function start(): Promise<void> {
   });
   const server = createServer(app);
   const stopDailyAttendance = startDailyAttendanceScheduler(logger);
+  const stopDailyMaintenance = startDailyMaintenanceScheduler(logger);
 
   server.listen(env.PORT, () => {
     logger.info({ port: env.PORT }, 'Gnomon API listening');
@@ -45,6 +47,7 @@ async function start(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Shutting down Gnomon API');
     stopDailyAttendance();
+    stopDailyMaintenance();
     server.close(async () => {
       await disconnectDatabase();
       process.exit(0);

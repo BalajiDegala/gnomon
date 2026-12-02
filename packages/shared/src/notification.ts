@@ -6,6 +6,7 @@ export const NotificationKindSchema = z.enum([
   'leave_rejected',
   'user_provisioned',
   'announcement',
+  'leave_credit',
 ]);
 export type NotificationKind = z.infer<typeof NotificationKindSchema>;
 
