@@ -23,6 +23,7 @@ describe('attendance action helpers', () => {
       adjustedDays: 0,
       pendingDays: 0,
       approvedDays: 0,
+      creditedDays: 0,
       availableDays,
       balanceTracked: true,
     });

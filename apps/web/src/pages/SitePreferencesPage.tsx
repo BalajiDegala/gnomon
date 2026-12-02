@@ -5,6 +5,7 @@ import type {
 } from '@gnomon/shared';
 import {
   Alert,
+  Link,
   Box,
   Button,
   Card,
@@ -27,6 +28,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useApprovalPreferences } from '../lib/approval-preferences';
 import { ShiftAdministrationSection } from './ShiftAdministrationSection';
 import { LdapSettingsSection } from './LdapSettingsSection';
+import { LdapSyncSection } from './LdapSyncSection';
 import { LeaveBalanceImportSection } from './LeaveBalanceImportSection';
 import { TimecardDataImportSection } from './TimecardDataImportSection';
 import { SmtpSettingsSection } from './SmtpSettingsSection';
@@ -137,8 +139,8 @@ export function SitePreferencesPage() {
       <Box>
         <Typography sx={{ fontSize: 18, fontWeight: 850 }}>Site preferences</Typography>
         <Typography sx={{ mt: 0.4, color: 'text.secondary', fontSize: 12.5 }}>
-          Manage work shifts and outgoing email, keep the employee directory synchronized with
-          users.csv, import leave balances and choose one or two leave approval stages for every
+          Manage work shifts, outgoing email and directory sign-in, keep people in sync with the
+          directory, import leave balances and choose one or two leave approval stages for every
           department.
         </Typography>
       </Box>
@@ -159,6 +161,23 @@ export function SitePreferencesPage() {
       <SmtpSettingsSection onSaved={setSuccess} />
 
       <LdapSettingsSection onSaved={setSuccess} />
+
+      <LdapSyncSection onSaved={setSuccess} />
+
+      <Alert severity="info">
+        Leave policy, monthly credits, comp off and probation now have their own page:{' '}
+        <Link
+          href="/leave-policy"
+          onClick={(event) => {
+            event.preventDefault();
+            window.history.pushState({ view: 'leave-policy' }, '', '/leave-policy');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }}
+        >
+          Leave policy
+        </Link>{' '}
+        in the sidebar.
+      </Alert>
 
       <TipsSettingsSection onSaved={setSuccess} />
 

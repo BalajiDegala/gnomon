@@ -20,3 +20,4 @@ export * from './ldap.js';
 export * from './system-events.js';
 export * from './availability.js';
 export * from './announcement.js';
+export * from './leave-policy.js';

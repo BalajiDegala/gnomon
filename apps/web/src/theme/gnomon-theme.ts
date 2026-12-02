@@ -48,6 +48,12 @@ export function createGnomonTheme(palette: GnomonPalette): Theme {
           body: {
             minWidth: 320,
             backgroundColor: palette.base,
+            // Rainbow: a faint wash of colour behind the soft surfaces.
+            ...(palette.rainbow && {
+              backgroundImage:
+                'radial-gradient(1200px 600px at 0% 0%, rgba(255,107,157,0.10), transparent 60%), radial-gradient(1000px 600px at 100% 0%, rgba(90,184,240,0.10), transparent 60%), radial-gradient(1000px 700px at 50% 100%, rgba(155,123,240,0.10), transparent 60%)',
+              backgroundAttachment: 'fixed',
+            }),
             color: palette.fg,
             fontFamily: FONT,
             WebkitFontSmoothing: 'antialiased',
@@ -86,6 +92,18 @@ export function createGnomonTheme(palette: GnomonPalette): Theme {
             backgroundColor: palette.base,
             color: palette.fg,
             borderBottom: `1px solid ${palette.line}`,
+            ...(palette.rainbow && {
+              borderBottom: 'none',
+              '&::after': {
+                content: '""',
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 3,
+                backgroundImage: palette.rainbow,
+              },
+            }),
           },
         },
       },
@@ -110,6 +128,7 @@ export function createGnomonTheme(palette: GnomonPalette): Theme {
                 borderRadius: '50%',
                 marginRight: 8,
                 backgroundColor: palette.accent,
+                ...(palette.rainbow && { backgroundImage: palette.rainbow }),
               },
               '&:has(.MuiButton-startIcon)::before, &:has(.MuiButton-endIcon)::before': {
                 display: 'none',
@@ -346,7 +365,11 @@ export function createGnomonTheme(palette: GnomonPalette): Theme {
             backgroundColor: palette.base,
             boxShadow: 'var(--g-inset-sm)',
           },
-          bar: { borderRadius: 8, backgroundColor: palette.accent },
+          bar: {
+            borderRadius: 8,
+            backgroundColor: palette.accent,
+            ...(palette.rainbow && { backgroundImage: palette.rainbow }),
+          },
         },
       },
       MuiSwitch: {

@@ -2,6 +2,8 @@ import type {
   CreateEmployeeRequest,
   EmployeeDirectoryItemDto,
   EmployeeStatus,
+  EmploymentType,
+  ProbationStatus,
 } from '@gnomon/shared';
 import {
   Alert,
@@ -92,6 +94,10 @@ interface EmployeeFormState {
   status: EmployeeStatus;
   departmentName: string;
   designation: string;
+  employmentType: EmploymentType;
+  joiningDate: string;
+  probationStatus: ProbationStatus;
+  probationEndDate: string;
 }
 
 type EmployeeStatusFilter = 'all' | EmployeeStatus;
@@ -105,6 +111,10 @@ const emptyForm: EmployeeFormState = {
   status: 'active',
   departmentName: '',
   designation: '',
+  employmentType: 'permanent',
+  joiningDate: '',
+  probationStatus: 'confirmed',
+  probationEndDate: '',
 };
 
 interface EmployeeFormDraft {
@@ -148,6 +158,10 @@ function formForEmployee(employee: EmployeeDirectoryItemDto): EmployeeFormState 
     status: employee.status,
     departmentName: employeeDepartment(employee) ?? '',
     designation: employee.hrProfile?.designation ?? employee.biometricProfile?.designation ?? '',
+    employmentType: employee.employmentType,
+    joiningDate: employee.joiningDate ?? '',
+    probationStatus: employee.probationStatus,
+    probationEndDate: employee.probationEndDate ?? '',
   };
 }
 
@@ -269,7 +283,9 @@ export function PeoplePage() {
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(new Set());
   const [createOpen, setCreateOpen] = useState(recoveredDraft?.mode === 'create');
   const [editing, setEditing] = useState<EmployeeDirectoryItemDto | null>(null);
-  const [form, setForm] = useState<EmployeeFormState>(recoveredDraft?.form ?? emptyForm);
+  const [form, setForm] = useState<EmployeeFormState>(
+    recoveredDraft ? { ...emptyForm, ...recoveredDraft.form } : emptyForm,
+  );
   const [success, setSuccess] = useState('');
   const formDirty = createOpen
     ? !formsMatch(form, emptyForm)
@@ -290,7 +306,7 @@ export function PeoplePage() {
       (candidate) => candidate.id === recoveredDraft.employeeId,
     );
     if (employee) {
-      setForm(recoveredDraft.form);
+      setForm({ ...emptyForm, ...recoveredDraft.form });
       setEditing(employee);
     } else {
       clearDraft();
@@ -463,6 +479,12 @@ export function PeoplePage() {
         ...(form.designation.trim() !== original.designation
           ? { designation: form.designation.trim() }
           : {}),
+        // Employment details drive leave policy (contract staff, probation).
+        employmentType: form.employmentType,
+        joiningDate: form.joiningDate || null,
+        probationStatus: form.probationStatus,
+        probationEndDate:
+          form.probationStatus === 'on_probation' ? form.probationEndDate || null : null,
       });
       clearDraft();
       setEditing(null);
@@ -1002,6 +1024,64 @@ function EmployeeDialog({
                   onChange={(event) => update('designation', event.target.value)}
                 />
               </Stack>
+            )}
+            {showStatus && (
+              <>
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+                  <TextField
+                    select
+                    fullWidth
+                    label="Employment type"
+                    value={form.employmentType}
+                    onChange={(event) =>
+                      update('employmentType', event.target.value as EmploymentType)
+                    }
+                    helperText="Decides the leave policy"
+                  >
+                    <MenuItem value="permanent">Permanent</MenuItem>
+                    <MenuItem value="contract">Contract</MenuItem>
+                  </TextField>
+                  <TextField
+                    fullWidth
+                    type="date"
+                    label="Joining date"
+                    value={form.joiningDate}
+                    onChange={(event) => update('joiningDate', event.target.value)}
+                    helperText="Monthly leave credits start the month after joining"
+                    slotProps={{ inputLabel: { shrink: true } }}
+                  />
+                </Stack>
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+                  <TextField
+                    select
+                    fullWidth
+                    label="Probation"
+                    value={form.probationStatus}
+                    onChange={(event) =>
+                      update('probationStatus', event.target.value as ProbationStatus)
+                    }
+                    helperText={
+                      form.probationStatus === 'on_probation'
+                        ? 'Privilege leave cannot be applied for during probation'
+                        : ' '
+                    }
+                  >
+                    <MenuItem value="confirmed">Confirmed</MenuItem>
+                    <MenuItem value="on_probation">On probation</MenuItem>
+                  </TextField>
+                  {form.probationStatus === 'on_probation' && (
+                    <TextField
+                      fullWidth
+                      type="date"
+                      label="Probation ends"
+                      value={form.probationEndDate}
+                      onChange={(event) => update('probationEndDate', event.target.value)}
+                      helperText="Confirmed automatically on this date"
+                      slotProps={{ inputLabel: { shrink: true } }}
+                    />
+                  )}
+                </Stack>
+              </>
             )}
             <TextField
               label="Timezone"

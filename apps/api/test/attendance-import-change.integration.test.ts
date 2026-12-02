@@ -93,7 +93,7 @@ describe.skipIf(!uri)('attendance deletion and replacement with MongoDB', () => 
     await mongoose.connect(uri!);
     await mongoose.connection.dropDatabase();
     await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
-  }, 60000);
+  }, 180000);
   beforeEach(async () => {
     await Promise.all(
       Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})),

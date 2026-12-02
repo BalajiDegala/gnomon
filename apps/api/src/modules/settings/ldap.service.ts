@@ -1,6 +1,11 @@
 import {
   defaultLdapAttributes,
+  defaultLdapSyncExclusions,
+  defaultLdapSyncFilter,
   defaultLdapUserFilter,
+  UpdateLdapSyncRequestSchema,
+  type LdapSyncResult,
+  type UpdateLdapSyncRequest,
   UpdateLdapSettingsRequestSchema,
   type LdapSettingsDto,
   type TestLdapRequest,
@@ -59,6 +64,12 @@ function toDto(settings: LdapSettingsDocument | null): LdapSettingsDto {
       autoCreateUsers: true,
       notifyAdmins: true,
       lastTest: null,
+      sync: {
+        enabled: false,
+        filter: defaultLdapSyncFilter,
+        excluded: defaultLdapSyncExclusions,
+        lastRun: null,
+      },
       updatedAt: null,
     };
   }
@@ -81,6 +92,14 @@ function toDto(settings: LdapSettingsDocument | null): LdapSettingsDto {
     lastTest: settings.lastTest
       ? { ...settings.lastTest, at: settings.lastTest.at.toISOString() }
       : null,
+    sync: {
+      enabled: settings.sync?.enabled ?? false,
+      filter: settings.sync?.filter || defaultLdapSyncFilter,
+      excluded: settings.sync?.excluded ?? defaultLdapSyncExclusions,
+      lastRun: settings.sync?.lastRun
+        ? { ...settings.sync.lastRun, at: new Date(settings.sync.lastRun.at).toISOString() }
+        : null,
+    },
     updatedAt: settings.updatedAt?.toISOString() ?? null,
   };
 }
@@ -163,9 +182,16 @@ async function findDirectoryUser(
   });
   // Ambiguous matches never sign in.
   if (searchEntries.length !== 1) return null;
-  const entry = searchEntries[0]!;
+  return entryToProfile(searchEntries[0]!, attributes, login.split('@')[0]!);
+}
+
+function entryToProfile(
+  entry: Record<string, unknown> & { dn: string },
+  attributes: typeof defaultLdapAttributes,
+  fallbackUsername: string,
+): LdapProfile {
   const read = (name: string) => (name ? firstValue(entry[name]) : null);
-  const username = read(attributes.username) ?? login.split('@')[0]!;
+  const username = read(attributes.username) ?? fallbackUsername;
   const displayName = read(attributes.displayName);
   const [fallbackFirst, ...fallbackRest] = (displayName ?? username).split(/\s+/);
   return {
@@ -180,6 +206,81 @@ async function findDirectoryUser(
     employeeId: read(attributes.employeeId),
   };
 }
+
+/** A directory person found by the daily sync, with whether the account is disabled. */
+export interface DirectoryPerson extends LdapProfile {
+  disabled: boolean;
+}
+
+/**
+ * Every person account under the base DN that matches the sync filter, read in
+ * pages (Active Directory returns at most 1,000 entries per page).
+ */
+export async function listDirectoryPeople(
+  settings: LdapSettingsDocument,
+): Promise<DirectoryPerson[]> {
+  const attributes = { ...defaultLdapAttributes, ...settings.attributes };
+  const client = await openServiceSession(settings);
+  try {
+    const { searchEntries } = await client.search(settings.baseDn, {
+      scope: 'sub',
+      filter: settings.sync?.filter || defaultLdapSyncFilter,
+      attributes: [...Object.values(attributes).filter(Boolean), 'userAccountControl'],
+      paged: { pageSize: 500 },
+    });
+    return searchEntries.flatMap((entry) => {
+      const username = firstValue(entry[attributes.username]);
+      // Accounts without a login name cannot sign in; skip them.
+      if (!username) return [];
+      const control = Number(firstValue(entry.userAccountControl) ?? 0);
+      return [
+        {
+          ...entryToProfile(entry, attributes, username),
+          // ACCOUNTDISABLE flag (0x2).
+          disabled: Number.isFinite(control) && (control & 2) === 2,
+        },
+      ];
+    });
+  } finally {
+    await client.unbind().catch(() => undefined);
+  }
+}
+
+export async function updateLdapSync(
+  userId: string,
+  input: UpdateLdapSyncRequest,
+): Promise<LdapSettingsDto> {
+  const parsed = UpdateLdapSyncRequestSchema.parse(input);
+  const result = await LdapSettings.updateOne(
+    { key: 'ldap' },
+    {
+      $set: {
+        'sync.enabled': parsed.enabled,
+        'sync.filter': parsed.filter,
+        'sync.excluded': [...new Set(parsed.excluded)],
+        updatedByUserId: new Types.ObjectId(userId),
+      },
+    },
+  ).exec();
+  if (result.matchedCount === 0) {
+    throw new HttpError(400, 'Save the directory settings first', 'LDAP_NOT_CONFIGURED');
+  }
+  return getLdapSettings();
+}
+
+export async function saveLdapSyncResult(result: LdapSyncResult) {
+  await LdapSettings.updateOne(
+    { key: 'ldap' },
+    { $set: { 'sync.lastRun': { ...result, at: new Date(result.at) } } },
+  ).exec();
+}
+
+/** Saved settings (enabled or not) with the bind password, for the sync. */
+export async function storedLdapSettings(): Promise<LdapSettingsDocument | null> {
+  return loadSettings(true);
+}
+
+export { describeLdapError };
 
 function describeLdapError(error: unknown): string {
   if (error instanceof InvalidCredentialsError) return 'Invalid credentials';

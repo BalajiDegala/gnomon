@@ -76,6 +76,8 @@ export interface DataGridColumn<Row, SortKey extends string> {
   minWidth?: number;
   /** Keeps the column visible while scrolling horizontally. Only the first column may be sticky. */
   sticky?: boolean;
+  /** Custom header content (e.g. a select-all checkbox); `label` stays the accessible name. */
+  header?: ReactNode;
   render: (row: Row) => ReactNode;
 }
 
@@ -349,6 +351,23 @@ export function DataGrid<Row, SortKey extends string>({
                   {column.label}
                 </Typography>
               );
+              if (column.header) {
+                return (
+                  <Box
+                    key={column.id}
+                    role="columnheader"
+                    aria-label={column.label}
+                    sx={{
+                      ...cellBase(column),
+                      bgcolor: HEADER_BG,
+                      zIndex: column.sticky ? 4 : 1,
+                      boxShadow: column.sticky ? STICKY_SHADOW : undefined,
+                    }}
+                  >
+                    {column.header}
+                  </Box>
+                );
+              }
               return (
                 <Box
                   key={column.id}
@@ -568,7 +587,12 @@ export function DataGrid<Row, SortKey extends string>({
                     onRowClick
                       ? (event: MouseEvent<HTMLElement>) => {
                           const target = event.target as HTMLElement;
-                          if (target.closest('button, a, input, [role=button]')) return;
+                          if (
+                            target.closest(
+                              'button, a, input, select, textarea, label, [role=button]',
+                            )
+                          )
+                            return;
                           onRowClick(item.row);
                         }
                       : undefined

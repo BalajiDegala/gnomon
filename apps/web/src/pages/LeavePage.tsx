@@ -1,3 +1,8 @@
+import {
+  leaveLedgerKindLabels,
+  type LeaveLedgerEntryDto,
+  type LeaveRulesDto,
+} from '@gnomon/shared';
 import type {
   LeaveDayPart,
   LeaveRequestDto,
@@ -534,6 +539,14 @@ export function LeavePage({ onOpenCatchUp }: { onOpenCatchUp?: () => void } = {}
       <CatchUpBanner onOpen={onOpenCatchUp} />
 
       <BalanceSummary balances={leaves.balances} />
+      {leaves.rules?.probationStatus === 'on_probation' && (
+        <Alert severity="info">
+          You are on probation
+          {leaves.rules.probationEndDate ? ` until ${leaves.rules.probationEndDate}` : ''}.
+          Privilege leave is credited but can be used once probation is confirmed.
+        </Alert>
+      )}
+      <BalanceHistory entries={leaves.history} />
 
       <Box>
         <PageTabs
@@ -608,6 +621,7 @@ export function LeavePage({ onOpenCatchUp }: { onOpenCatchUp?: () => void } = {}
         requestedDays={requestedDays}
         selectedBalance={selectedBalance}
         approvalRoute={leaves.approvalRoute}
+        blocked={leaves.rules?.blocked ?? []}
         hasHoliday={leaves.holidays.some(
           (holiday) => holiday.date >= startDate && holiday.date <= endDate,
         )}
@@ -680,6 +694,9 @@ function BalanceSummary({ balances }: { balances: ReturnType<typeof useMyLeaves>
           </Typography>
           <Typography sx={{ mt: 0.2, color: 'text.secondary', fontSize: 10.5 }}>
             {balance.pendingDays} pending - {balance.approvedDays} approved
+            {balance.creditedDays
+              ? ` - ${balance.creditedDays > 0 ? '+' : ''}${balance.creditedDays} credited`
+              : ''}
           </Typography>
         </Box>
       ))}
@@ -697,6 +714,7 @@ interface CreateLeaveDialogProps {
   requestedDays: number;
   selectedBalance: ReturnType<typeof useMyLeaves>['balances'][number] | undefined;
   approvalRoute: ReturnType<typeof useMyLeaves>['approvalRoute'];
+  blocked: LeaveRulesDto['blocked'];
   hasHoliday: boolean;
   isUpdating: boolean;
   error?: string;
@@ -719,6 +737,7 @@ function CreateLeaveDialog({
   requestedDays,
   selectedBalance,
   approvalRoute,
+  blocked,
   hasHoliday,
   isUpdating,
   error,
@@ -745,11 +764,27 @@ function CreateLeaveDialog({
                 value={leaveType}
                 onChange={(event) => onLeaveTypeChange(event.target.value as LeaveType)}
               >
-                {Object.entries(leaveTypeLabels).map(([value, label]) => (
-                  <MenuItem key={value} value={value}>
-                    {label}
-                  </MenuItem>
-                ))}
+                {Object.entries(leaveTypeLabels).map(([value, label]) => {
+                  const blockedReason = blocked.find((rule) => rule.leaveType === value)?.reason;
+                  return (
+                    <MenuItem
+                      key={value}
+                      value={value}
+                      disabled={Boolean(blockedReason)}
+                      sx={{ display: 'block' }}
+                    >
+                      {label}
+                      {blockedReason && (
+                        <Typography
+                          component="span"
+                          sx={{ display: 'block', fontSize: 11.5, color: 'text.secondary' }}
+                        >
+                          {blockedReason}
+                        </Typography>
+                      )}
+                    </MenuItem>
+                  );
+                })}
               </Select>
             </FormControl>
             <Box
@@ -975,6 +1010,70 @@ function Detail({ label, value }: { label: string; value: string }) {
       <Typography sx={{ mt: 0.25, fontSize: 12.5, fontWeight: 700, overflowWrap: 'anywhere' }}>
         {value}
       </Typography>
+    </Box>
+  );
+}
+
+/** Credits, comp off, carry forward, lapses and expiries for the selected year. */
+function BalanceHistory({ entries }: { entries: LeaveLedgerEntryDto[] }) {
+  const [open, setOpen] = useState(false);
+  if (entries.length === 0) return null;
+  const shown = open ? entries : entries.slice(0, 3);
+  return (
+    <Box
+      sx={{
+        p: { xs: 1.5, sm: 2 },
+        border: '1px solid',
+        borderColor: 'divider',
+        borderRadius: '18px',
+        bgcolor: 'var(--g-base)',
+      }}
+    >
+      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+        <Typography sx={{ fontSize: 13, fontWeight: 750 }}>Balance history</Typography>
+        {entries.length > 3 && (
+          <Button size="small" onClick={() => setOpen((value) => !value)}>
+            {open ? 'Show less' : `Show all ${entries.length}`}
+          </Button>
+        )}
+      </Stack>
+      <Stack divider={<Divider flexItem />} sx={{ mt: 1 }}>
+        {shown.map((entry) => (
+          <Stack
+            key={entry.id}
+            direction="row"
+            sx={{ py: 0.9, gap: 1.5, alignItems: 'baseline', justifyContent: 'space-between' }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Typography sx={{ fontSize: 12.5, fontWeight: 650 }}>
+                {leaveLedgerKindLabels[entry.kind]} · {leaveTypeLabels[entry.leaveType]}
+              </Typography>
+              <Typography sx={{ fontSize: 11.5, color: 'text.secondary' }}>
+                {entry.reason}
+                {entry.expiresOn && entry.kind === 'comp_off_grant'
+                  ? ` · use by ${entry.expiresOn}`
+                  : ''}{' '}
+                · {new Date(entry.createdAt).toLocaleDateString('en-IN')}
+              </Typography>
+            </Box>
+            <Typography
+              sx={{
+                fontSize: 13,
+                fontWeight: 750,
+                whiteSpace: 'nowrap',
+                color:
+                  entry.days < 0
+                    ? 'error.main'
+                    : entry.days > 0
+                      ? 'success.main'
+                      : 'text.secondary',
+              }}
+            >
+              {entry.days > 0 ? `+${entry.days}` : entry.days === 0 ? '—' : entry.days}
+            </Typography>
+          </Stack>
+        ))}
+      </Stack>
     </Box>
   );
 }

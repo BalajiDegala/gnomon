@@ -66,6 +66,10 @@ async function toDirectoryItems(
       | 'reportingManagerId'
       | 'locationId'
       | 'updatedAt'
+      | 'employmentType'
+      | 'joiningDate'
+      | 'probationStatus'
+      | 'probationEndDate'
     >
   >,
 ): Promise<EmployeeDirectoryItemDto[]> {
@@ -141,6 +145,10 @@ async function toDirectoryItems(
             lastSeenAt: employee.attendanceIdentity.lastSeenAt.toISOString(),
           }
         : null,
+      employmentType: employee.employmentType ?? 'permanent',
+      joiningDate: employee.joiningDate ?? null,
+      probationStatus: employee.probationStatus ?? 'confirmed',
+      probationEndDate: employee.probationEndDate ?? null,
       reportingManager: manager
         ? {
             id: String(manager._id),
@@ -165,7 +173,8 @@ export async function listEmployees(
   const scope = await buildEmployeeScopeFilter(user, ['employee:read']);
   const filters: QueryFilter<EmployeeDocument>[] = [
     scope,
-    { profileSource: { $in: ['users_csv', 'biometric_csv', 'manual'] } },
+    // LDAP people are created by directory sign-in or the daily directory sync.
+    { profileSource: { $in: ['users_csv', 'biometric_csv', 'manual', 'ldap'] } },
   ];
   if (input.status) filters.push({ status: input.status });
   if (input.search) {
@@ -294,6 +303,9 @@ export async function updateEmployee(
     }
   }
 
+  if (input.probationStatus === 'confirmed' && input.probationEndDate === undefined) {
+    input = { ...input, probationEndDate: null };
+  }
   const { departmentName, designation, ...coreInput } = input;
   const hrSet = buildHrProfileUpdate(before, { departmentName, designation });
 

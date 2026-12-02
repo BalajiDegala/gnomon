@@ -26,6 +26,10 @@ function person(
     timezone: 'Asia/Kolkata',
     status,
     profileSource: 'manual',
+    employmentType: 'permanent',
+    joiningDate: null,
+    probationStatus: 'confirmed',
+    probationEndDate: null,
     biometricProfile: null,
     hrProfile: department
       ? {

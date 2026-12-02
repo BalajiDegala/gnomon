@@ -13,6 +13,7 @@ import {
   Gauge,
   LayoutDashboard,
   LifeBuoy,
+  Scale,
   Settings2,
   UsersRound,
 } from 'lucide-react';
@@ -35,7 +36,8 @@ export type AppView =
   | 'regularisation-approvals'
   | 'shows'
   | 'people'
-  | 'administration';
+  | 'administration'
+  | 'leave-policy';
 
 export const appViewPaths: Record<AppView, string> = {
   overview: '/',
@@ -56,6 +58,7 @@ export const appViewPaths: Record<AppView, string> = {
   shows: '/shows',
   people: '/people',
   administration: '/administration',
+  'leave-policy': '/leave-policy',
 };
 
 const viewByPath = new Map(
@@ -171,6 +174,12 @@ const administrationNavigation: NavigationItem[] = [
     label: 'People',
     icon: UsersRound,
     requiredPermissions: ['employee:read', 'employee:update'],
+  },
+  {
+    id: 'leave-policy',
+    label: 'Leave policy',
+    icon: Scale,
+    requiredPermissions: ['policy:manage'],
   },
   {
     id: 'administration',

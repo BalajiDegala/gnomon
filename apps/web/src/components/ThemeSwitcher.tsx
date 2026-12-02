@@ -1,10 +1,14 @@
 import { Box, ButtonBase, Tooltip } from '@mui/material';
 import { Contrast, Moon, Sun } from 'lucide-react';
 
-import { themeLabels, themeNames, type ThemeName } from '../theme/palettes';
+import { switcherThemeNames, themeLabels } from '../theme/palettes';
 import { useThemeMode } from '../theme/ThemeModeProvider';
 
-const icons: Record<ThemeName, typeof Sun> = { light: Sun, slate: Contrast, dark: Moon };
+const icons: Record<(typeof switcherThemeNames)[number], typeof Sun> = {
+  light: Sun,
+  slate: Contrast,
+  dark: Moon,
+};
 
 /** Light / Slate / Studio dark switch: a pressed-in track with the active theme raised. */
 export function ThemeSwitcher() {
@@ -23,7 +27,7 @@ export function ThemeSwitcher() {
         border: '1px solid var(--g-border)',
       }}
     >
-      {themeNames.map((name) => {
+      {switcherThemeNames.map((name) => {
         const Icon = icons[name];
         const selected = name === themeName;
         return (

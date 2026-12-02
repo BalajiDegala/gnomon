@@ -1,3 +1,8 @@
+import {
+  defaultLdapSyncExclusions,
+  defaultLdapSyncFilter,
+  type LdapSyncResult,
+} from '@gnomon/shared';
 import { model, Schema, type Types } from 'mongoose';
 
 export interface LdapSettingsDocument {
@@ -27,6 +32,13 @@ export interface LdapSettingsDocument {
   notifyAdmins: boolean;
   updatedByUserId: Types.ObjectId | null;
   lastTest: { at: Date; ok: boolean; message: string } | null;
+  /** Daily directory sync: adds new people, disables removed or disabled accounts. */
+  sync?: {
+    enabled: boolean;
+    filter: string;
+    excluded?: string[];
+    lastRun: (Omit<LdapSyncResult, 'at'> & { at: Date }) | null;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -55,6 +67,12 @@ const ldapSettingsSchema = new Schema<LdapSettingsDocument>(
     autoCreateUsers: { type: Boolean, required: true, default: true },
     notifyAdmins: { type: Boolean, required: true, default: true },
     updatedByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    sync: {
+      enabled: { type: Boolean, default: false },
+      filter: { type: String, default: defaultLdapSyncFilter, trim: true, maxlength: 1_000 },
+      excluded: { type: [String], default: defaultLdapSyncExclusions },
+      lastRun: { type: Schema.Types.Mixed, default: null },
+    },
     lastTest: {
       type: new Schema(
         {

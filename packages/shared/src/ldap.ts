@@ -51,6 +51,7 @@ export const LdapSettingsDtoSchema = z.object({
   autoCreateUsers: z.boolean(),
   notifyAdmins: z.boolean(),
   lastTest: LdapTestResultSchema.nullable(),
+  sync: z.lazy(() => LdapSyncStateSchema),
   updatedAt: z.string().datetime().nullable(),
 });
 export type LdapSettingsDto = z.infer<typeof LdapSettingsDtoSchema>;
@@ -85,3 +86,78 @@ export const TestLdapRequestSchema = z.object({
   password: z.string().max(512).optional(),
 });
 export type TestLdapRequest = z.infer<typeof TestLdapRequestSchema>;
+
+/** Default search for the daily directory sync: every person account under the base DN. */
+export const defaultLdapSyncFilter = '(&(objectCategory=person)(objectClass=user)(mail=*))';
+
+/**
+ * Accounts the sync ignores (never added, never disabled): a login name, or an
+ * OU such as `OU=service-accounts` to skip everything inside it.
+ */
+export const defaultLdapSyncExclusions = ['OU=service-accounts'];
+
+/** Whether a directory account is excluded from the sync. */
+export function isExcludedFromSync(
+  account: { username: string; dn: string },
+  excluded: readonly string[],
+): boolean {
+  const dn = account.dn.toLowerCase();
+  return excluded.some((rule) => {
+    const value = rule.trim().toLowerCase();
+    if (!value) return false;
+    if (value.startsWith('ou=') || value.startsWith('cn=')) {
+      return dn.includes(`,${value},`) || dn.endsWith(`,${value}`);
+    }
+    return account.username.toLowerCase() === value;
+  });
+}
+
+const SyncPersonSchema = z.object({ name: z.string(), username: z.string() });
+
+export const LdapSyncResultSchema = z.object({
+  at: z.string().datetime(),
+  dryRun: z.boolean(),
+  ok: z.boolean(),
+  message: z.string(),
+  directoryUsers: z.number().int().nonnegative(),
+  created: z.number().int().nonnegative(),
+  linked: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative(),
+  deactivated: z.number().int().nonnegative(),
+  reactivated: z.number().int().nonnegative(),
+  /** Deactivations not applied because too many people would have been disabled at once. */
+  heldBack: z.number().int().nonnegative(),
+  skipped: z.array(z.object({ name: z.string(), reason: z.string() })),
+  /** A few names per change, for the preview. */
+  /** Who changes (everyone added; a sample of the rest), for the preview. */
+  samples: z.object({
+    created: z.array(SyncPersonSchema),
+    linked: z.array(SyncPersonSchema),
+    deactivated: z.array(SyncPersonSchema),
+    reactivated: z.array(SyncPersonSchema),
+  }),
+  excludedCount: z.number().int().nonnegative().default(0),
+});
+export type LdapSyncResult = z.infer<typeof LdapSyncResultSchema>;
+
+export const LdapSyncStateSchema = z.object({
+  enabled: z.boolean(),
+  filter: z.string(),
+  excluded: z.array(z.string()),
+  lastRun: LdapSyncResultSchema.nullable(),
+});
+export type LdapSyncState = z.infer<typeof LdapSyncStateSchema>;
+
+export const UpdateLdapSyncRequestSchema = z.object({
+  enabled: z.boolean(),
+  filter: z
+    .string()
+    .trim()
+    .min(3)
+    .max(1_000)
+    .refine((value) => value.startsWith('(') && value.endsWith(')'), 'Use an LDAP filter in ( )'),
+  excluded: z.array(z.string().trim().min(1).max(300)).max(500).default([]),
+});
+export type UpdateLdapSyncRequest = z.infer<typeof UpdateLdapSyncRequestSchema>;
+
+export const RunLdapSyncRequestSchema = z.object({ dryRun: z.boolean().default(true) });
