@@ -9,6 +9,7 @@ import { Role, RoleAssignment } from '../roles/role.model.js';
 import { activeLdapSettings, authenticateWithLdap } from '../settings/ldap.service.js';
 import { resolveLdapAccount } from './ldap-accounts.service.js';
 import { User, type UserRecord } from './user.model.js';
+import { assertLoginAllowed, recordLoginFailure, recordLoginSuccess } from './login-throttle.js';
 
 const encoder = new TextEncoder();
 const accessTokenKey = encoder.encode(env.ACCESS_TOKEN_SECRET);
@@ -207,4 +208,36 @@ export async function buildAuthUser(user: UserRecord): Promise<AuthUser> {
       ];
     }),
   };
+}
+
+/**
+ * Re-checks the signed-in person's own password before a destructive action
+ * (e.g. deleting people in bulk). Uses the same check as sign-in, including
+ * the directory for LDAP accounts, and counts towards the sign-in lockout.
+ * A wrong password is a 403 so the website does not treat it as a lost session.
+ */
+export async function confirmCurrentPassword(
+  authUser: AuthUser,
+  password: string,
+  ip: string | null,
+): Promise<void> {
+  const [user, employee] = await Promise.all([
+    User.findById(authUser.id).select({ email: 1 }).lean().exec(),
+    Employee.findById(authUser.employeeId).select({ hrProfile: 1 }).lean().exec(),
+  ]);
+  if (!user)
+    throw new HttpError(403, 'Your account could not be found', 'PASSWORD_CONFIRMATION_FAILED');
+  const loginId = employee?.hrProfile?.userId || user.email.split('@')[0]!;
+  await assertLoginAllowed(loginId, ip);
+  let confirmed: UserRecord | null = null;
+  try {
+    confirmed = await authenticateUser(loginId, password);
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 503) throw error;
+  }
+  if (!confirmed || String(confirmed._id) !== authUser.id) {
+    await recordLoginFailure(loginId, ip);
+    throw new HttpError(403, 'The password is not correct', 'PASSWORD_CONFIRMATION_FAILED');
+  }
+  await recordLoginSuccess(loginId);
 }

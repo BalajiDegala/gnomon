@@ -108,7 +108,7 @@ describe.skipIf(!baseUri)('directory sync with MongoDB', () => {
       authSource: 'local',
     });
     directory.people = [
-      person('newbie'),
+      person('newbie', { employeeId: 'DDIH200' }),
       person('existing', { email: 'existing@example.test' }),
       person('gone', { disabled: true }),
     ];
@@ -120,7 +120,11 @@ describe.skipIf(!baseUri)('directory sync with MongoDB', () => {
     const applied = await syncDirectory({ dryRun: false });
     expect(applied).toMatchObject({ created: 1, linked: 1, deactivated: 0 });
     const newbie = await Employee.findOne({ email: 'newbie@example.test' }).lean();
-    expect(newbie).toMatchObject({ profileSource: 'ldap', status: 'active' });
+    expect(newbie).toMatchObject({
+      employeeCode: 'DDIH200',
+      profileSource: 'ldap',
+      status: 'active',
+    });
     expect(await User.findOne({ employeeId: newbie!._id }).lean()).toMatchObject({
       authSource: 'ldap',
       status: 'active',
@@ -136,7 +140,7 @@ describe.skipIf(!baseUri)('directory sync with MongoDB', () => {
 
     // Disabled in the directory -> disabled in Gnomon; back -> re-enabled.
     directory.people = [
-      person('newbie', { disabled: true }),
+      person('newbie', { employeeId: 'DDIH200', disabled: true }),
       person('existing', { email: 'existing@example.test' }),
     ];
     expect(await syncDirectory({ dryRun: false })).toMatchObject({ deactivated: 1 });
@@ -144,13 +148,117 @@ describe.skipIf(!baseUri)('directory sync with MongoDB', () => {
     expect((await User.findOne({ employeeId: newbie!._id }).lean())?.status).toBe('inactive');
     expect((await User.findOne({ employeeId: admin._id }).lean())?.status).toBe('active');
 
-    directory.people = [person('newbie'), person('existing', { email: 'existing@example.test' })];
+    directory.people = [
+      person('newbie', { employeeId: 'DDIH200' }),
+      person('existing', { email: 'existing@example.test' }),
+    ];
     expect(await syncDirectory({ dryRun: false })).toMatchObject({ reactivated: 1 });
     expect((await Employee.findById(newbie!._id).lean())?.status).toBe('active');
   });
 
+  it('gives directory people a login ID even without a department, and fills it in later', async () => {
+    directory.people = [
+      person('nodept', { employeeId: 'DDIH300', department: null, designation: null }),
+    ];
+    await syncDirectory({ dryRun: false });
+    const created = await Employee.findOne({ email: 'nodept@example.test' }).lean();
+    expect(created?.hrProfile).toMatchObject({
+      userId: 'nodept',
+      mailId: 'nodept@example.test',
+      fullName: 'nodept Directory',
+      departmentName: '',
+    });
+
+    // Someone created before this fix, with no HR profile at all.
+    await Employee.updateOne({ _id: created!._id }, { $set: { hrProfile: null } });
+    directory.people = [
+      person('nodept', { employeeId: 'DDIH300', department: 'Lighting', designation: 'Artist' }),
+    ];
+    expect(await syncDirectory({ dryRun: false })).toMatchObject({ updated: 1 });
+    expect((await Employee.findById(created!._id).lean())?.hrProfile).toMatchObject({
+      userId: 'nodept',
+      departmentName: 'Lighting',
+      designation: 'Artist',
+    });
+  });
+
+  it('adds only people with an Emp ID, never changes existing details, and gives everyone the Employee role', async () => {
+    const { RoleAssignment, Role } = await import('../src/modules/roles/role.model.js');
+    // From the users CSV, with an account made earlier that has no role.
+    const csvPerson = await Employee.create({
+      employeeCode: 'DDIC010',
+      firstName: 'Csv',
+      lastName: 'Person',
+      email: 'csv@example.test',
+      timezone: 'Asia/Kolkata',
+      profileSource: 'users_csv',
+      hrProfile: {
+        source: 'users_csv',
+        userId: 'csv',
+        mailId: 'csv@example.test',
+        fullName: 'Csv Person',
+        designation: 'Lead',
+        departmentName: 'Paint',
+        emailTriggers: [],
+        importedAt: new Date(),
+      },
+      status: 'active',
+    });
+    const csvAccount = await User.create({
+      employeeId: csvPerson._id,
+      email: 'csv@example.test',
+      passwordHash: 'x',
+      authSource: 'local',
+    });
+    directory.people = [
+      person('csv', {
+        email: 'csv@example.test',
+        firstName: 'Other',
+        displayName: 'Other Name',
+        department: 'Roto',
+        designation: 'Artist',
+      }),
+      person('noid'),
+      person('location', { employeeId: 'Chennai Office' }),
+      person('withid', { employeeId: ' ddii0042 ' }),
+    ];
+
+    const preview = await syncDirectory({ dryRun: true });
+    expect(preview).toMatchObject({ created: 1, linked: 1 });
+    expect(preview.samples.created.map((item) => item.username)).toEqual(['withid']);
+    expect(preview.skipped.map((item) => item.name).sort()).toEqual([
+      'location Directory',
+      'noid Directory',
+    ]);
+    expect(preview.message).toContain('2 not added (no Emp ID in the directory)');
+
+    await syncDirectory({ dryRun: false });
+    expect(await Employee.exists({ email: 'noid@example.test' })).toBeNull();
+    expect(await Employee.exists({ email: 'location@example.test' })).toBeNull();
+    expect((await Employee.findOne({ email: 'withid@example.test' }).lean())?.employeeCode).toBe(
+      'DDII0042',
+    );
+    const after = await Employee.findById(csvPerson._id).lean();
+    expect(after).toMatchObject({ firstName: 'Csv', employeeCode: 'DDIC010' });
+    expect(after?.hrProfile).toMatchObject({
+      fullName: 'Csv Person',
+      departmentName: 'Paint',
+      designation: 'Lead',
+    });
+
+    const employeeRole = await Role.findOne({ code: 'EMPLOYEE' }).lean();
+    const holders = await RoleAssignment.find({ roleId: employeeRole!._id }).lean();
+    const withRole = new Set(holders.map((assignment) => String(assignment.userId)));
+    const accounts = await User.find().lean();
+    expect(accounts).toHaveLength(2);
+    expect(accounts.every((account) => withRole.has(String(account._id)))).toBe(true);
+    expect(withRole.has(String(csvAccount._id))).toBe(true);
+  });
+
   it('refuses to disable many accounts at once or to act on an empty directory', async () => {
-    directory.people = Array.from({ length: 12 }, (_, index) => person(`user${index}`));
+    directory.people = Array.from({ length: 12 }, (_, index) =>
+      person(`user${index}`, { employeeId: `DDIH${400 + index}` }),
+    );
     expect(await syncDirectory({ dryRun: false })).toMatchObject({ created: 12 });
 
     directory.people = [];
@@ -159,7 +267,9 @@ describe.skipIf(!baseUri)('directory sync with MongoDB', () => {
 
     // 6 of 12 would be disabled: more than the safety limit, so nobody is.
     directory.people = directory.people.concat(
-      Array.from({ length: 6 }, (_, index) => person(`user${index}`)),
+      Array.from({ length: 6 }, (_, index) =>
+        person(`user${index}`, { employeeId: `DDIH${400 + index}` }),
+      ),
     );
     const held = await syncDirectory({ dryRun: false });
     expect(held).toMatchObject({ ok: true, deactivated: 0, heldBack: 6 });

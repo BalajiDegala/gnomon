@@ -23,10 +23,14 @@ import { DepartmentApprovalPolicy } from '../policies/department-approval-policy
 import { reconcileDailyTimecard } from '../reconciliation/reconciliation.service.js';
 import {
   assertLeaveTypeAllowed,
+  getLeavePolicy,
+  indiaDate,
   ledgerTotals,
   leaveRulesFor,
   listLedger,
 } from '../leave-policy/leave-policy.service.js';
+import { assertUnpaidAllowed, evaluateLeaveApplication } from './leave-application-rules.js';
+import { sendLeaveEmail } from './leave-email.service.js';
 import { LeaveBalance, LeaveRequest, type LeaveRequestDocument } from './leave.model.js';
 
 const APPROVAL_POLICY_VERSION = 'LEAVE_V1';
@@ -97,6 +101,12 @@ async function previewLeaveApprovalRoute(
   };
 }
 
+function addDaysIso(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) + days * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
 export function calculateLeaveWindow(
   input: CreateLeaveRequest,
   holidayDates: ReadonlySet<string> = new Set(),
@@ -135,6 +145,8 @@ export function leaveDatesEligibleForReconciliation(workingDates: string[], now:
   return workingDates.filter((workDate) => workDate <= currentWorkDate);
 }
 
+export { toDto as leaveRequestDto };
+
 function toDto(
   request: LeaveRequestDocument,
   employee: Pick<EmployeeDocument, '_id' | 'employeeCode' | 'firstName' | 'lastName' | 'hrProfile'>,
@@ -150,6 +162,18 @@ function toDto(
     dayPart: request.dayPart,
     requestedDays: request.requestedDays,
     workingDates: request.workingDates,
+    sandwichDates: request.sandwichDates ?? [],
+    casualKind: request.casualKind ?? null,
+    unplanned: request.unplanned ?? false,
+    unforeseen: request.unforeseen ?? false,
+    medicalCertificateRequired: request.medicalCertificateRequired ?? false,
+    attachments: (request.attachments ?? []).map((attachment) => ({
+      id: String(attachment.attachmentId),
+      fileName: attachment.fileName,
+      contentType: attachment.contentType,
+      size: attachment.size,
+      uploadedAt: attachment.uploadedAt.toISOString(),
+    })),
     reason: request.reason,
     status: request.status,
     approvalSteps: request.approvalSteps ?? 1,
@@ -289,8 +313,23 @@ export async function createLeave(
   if (!employee) throw new HttpError(404, 'Employee profile not found', 'EMPLOYEE_NOT_FOUND');
   // Employment type and probation decide which leave types may be used.
   await assertLeaveTypeAllowed(employee, input.leaveType);
-  const holidays = await listApplicableHolidays(user.employeeId, input.startDate, input.endDate);
-  const window = calculateLeaveWindow(input, new Set(holidays.map((holiday) => holiday.date)));
+  // Holidays for the range and the following weeks (the late-application deadline).
+  const holidays = await listApplicableHolidays(
+    user.employeeId,
+    input.startDate,
+    addDaysIso(input.endDate, 45),
+  );
+  const holidayDates = new Set(holidays.map((holiday) => holiday.date));
+  const window = calculateLeaveWindow(input, holidayDates);
+  // Leave Policy v3.0 rules that HR has switched on.
+  const { rules } = await getLeavePolicy();
+  const outcome = evaluateLeaveApplication({
+    request: input,
+    workingDays: window.requestedDays,
+    today: indiaDate(now),
+    rules,
+    holidays: holidayDates,
+  });
   const policy = employee.hrProfile?.departmentName
     ? await DepartmentApprovalPolicy.findOne({
         departmentName: employee.hrProfile.departmentName,
@@ -353,11 +392,15 @@ export async function createLeave(
   }
 
   const balances = await buildBalances(user.employeeId, Number(input.startDate.slice(0, 4)));
+  if (input.leaveType === 'unpaid' && rules.unpaidOnlyWhenExhausted) {
+    const blocked = (await leaveRulesFor(employee)).blocked.map((rule) => rule.leaveType);
+    assertUnpaidAllowed(rules, balances, new Set(blocked));
+  }
   const selectedBalance = balances.find((balance) => balance.leaveType === input.leaveType);
   if (
     selectedBalance?.availableDays !== null &&
     selectedBalance?.availableDays !== undefined &&
-    window.requestedDays > selectedBalance.availableDays
+    outcome.requestedDays > selectedBalance.availableDays
   ) {
     throw new HttpError(
       409,
@@ -383,10 +426,15 @@ export async function createLeave(
       startDate: input.startDate,
       endDate: input.endDate,
       dayPart: input.dayPart,
-      requestedDays: window.requestedDays,
+      requestedDays: outcome.requestedDays,
       workingDates: window.workingDates,
       reservedDates: window.workingDates,
       reservationActive: true,
+      sandwichDates: outcome.sandwichDates,
+      casualKind: outcome.casualKind,
+      unplanned: outcome.unplanned,
+      unforeseen: outcome.unforeseen,
+      medicalCertificateRequired: outcome.medicalCertificateRequired,
       reason: input.reason,
       status: 'pending_manager',
       approvalSteps,
@@ -415,6 +463,7 @@ export async function createLeave(
       [approver1EmployeeId],
       1,
     );
+    void sendLeaveEmail(request.toObject(), 'submitted');
     return toDto(request, employee);
   } catch (error) {
     if (isDuplicateKeyError(error)) {
@@ -443,6 +492,11 @@ export async function cancelLeave(user: AuthUser, requestId: string): Promise<Le
   if (!request)
     throw new HttpError(404, 'Cancellable leave request not found', 'REQUEST_NOT_FOUND');
   await resolveLeaveApprovalNotifications(request._id);
+  void sendLeaveEmail(request.toObject(), 'cancelled', {
+    cancelledAtStage2: (request.decisions ?? []).some(
+      (decision) => decision.step === 1 && decision.decision === 'approved',
+    ),
+  });
   const employee = await Employee.findById(user.employeeId).lean().exec();
   if (!employee) throw new HttpError(404, 'Employee profile not found', 'EMPLOYEE_NOT_FOUND');
   return toDto(request, employee);
@@ -611,6 +665,11 @@ export async function decideLeave(
     await resolveLeaveApprovalNotifications(updated._id);
     await notifyLeaveOutcome(notificationInput, approved ? 'approved' : 'rejected');
   }
+  void sendLeaveEmail(
+    updated.toObject(),
+    approved && !finalApproval ? 'stage2' : approved ? 'approved' : 'rejected',
+    { actorName: user.displayName, comment: input.comment },
+  );
 
   if (finalApproval) {
     await Promise.all(

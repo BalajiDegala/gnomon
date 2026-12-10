@@ -1,4 +1,6 @@
 import type {
+  BulkEmployeeActionRequest,
+  BulkEmployeeActionResult,
   CreateEmployeeRequest,
   EmployeeDirectoryDto,
   EmployeeDirectoryItemDto,
@@ -48,6 +50,19 @@ export function useEmployeeDirectory() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['employees'] }),
   });
 
+  const bulk = useMutation({
+    mutationFn: (input: BulkEmployeeActionRequest) =>
+      request<{ result: BulkEmployeeActionResult }>('/api/v1/employees/bulk', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }).then((response) => response.result),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['employees'] }),
+        queryClient.invalidateQueries({ queryKey: ['administration', 'ldap'] }),
+      ]),
+  });
+
   return {
     canRead,
     canCreate: query.data?.directory.canCreate ?? false,
@@ -60,5 +75,10 @@ export function useEmployeeDirectory() {
     update: (employeeId: string, input: UpdateEmployeeRequest) =>
       update.mutateAsync({ employeeId, input }),
     remove: (employeeId: string) => remove.mutateAsync(employeeId),
+    /** Delete or deactivate many people; the administrator's password is required. */
+    bulk: bulk.mutateAsync,
+    isBulkUpdating: bulk.isPending,
+    bulkError: bulk.error,
+    resetBulk: bulk.reset,
   };
 }

@@ -2,6 +2,7 @@ import {
   employmentTypeLabels,
   type EmploymentType,
   type LeavePolicySettings,
+  type LeaveRuleSettings,
   type LeaveType,
 } from '@gnomon/shared';
 import {
@@ -22,7 +23,7 @@ import {
   Typography,
 } from '@mui/material';
 import { Save, Scale } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { useLeavePolicyAdministration } from '../lib/leave-policy';
 
@@ -56,6 +57,10 @@ export function LeavePolicySection({ onSaved }: { onSaved: (message: string) => 
 
   const update = (patch: Partial<LeavePolicySettings>) =>
     setForm((current) => (current ? { ...current, ...patch } : current));
+  const updateRules = (patch: Partial<LeaveRuleSettings>) =>
+    setForm((current) =>
+      current ? { ...current, rules: { ...current.rules, ...patch } } : current,
+    );
   const updateGroup = (
     group: EmploymentType,
     patch: Partial<LeavePolicySettings['employmentTypes'][EmploymentType]>,
@@ -322,6 +327,8 @@ export function LeavePolicySection({ onSaved }: { onSaved: (message: string) => 
               </Typography>
             </Box>
 
+            <PolicyRules rules={form.rules} onChange={updateRules} />
+
             <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
               <Button
                 variant="contained"
@@ -338,5 +345,235 @@ export function LeavePolicySection({ onSaved }: { onSaved: (message: string) => 
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** One Leave Policy v3.0 rule: a switch, what it does, and its values when on. */
+function RuleRow({
+  title,
+  description,
+  enabled,
+  onToggle,
+  children,
+}: {
+  title: string;
+  description: string;
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  children?: ReactNode;
+}) {
+  return (
+    <Box
+      sx={{
+        p: 1.5,
+        border: '1px solid var(--g-border)',
+        borderRadius: '12px',
+        display: 'grid',
+        gap: 1,
+        gridTemplateColumns: { xs: '1fr', md: '1fr auto' },
+        alignItems: 'center',
+        bgcolor: enabled ? 'var(--g-accent-soft)' : 'transparent',
+      }}
+    >
+      <FormControlLabel
+        sx={{ alignItems: 'flex-start', m: 0 }}
+        control={
+          <Switch
+            size="small"
+            checked={enabled}
+            onChange={(event) => onToggle(event.target.checked)}
+          />
+        }
+        label={
+          <Box sx={{ pl: 1 }}>
+            <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{title}</Typography>
+            <Typography sx={{ fontSize: 11.5, color: 'text.secondary', maxWidth: 680 }}>
+              {description}
+            </Typography>
+          </Box>
+        }
+      />
+      {children && (
+        <Stack direction="row" spacing={1.5} sx={{ opacity: enabled ? 1 : 0.5 }}>
+          {children}
+        </Stack>
+      )}
+    </Box>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  onChange,
+  min,
+  max,
+  step = 1,
+  disabled,
+  allowEmpty = false,
+  helperText,
+}: {
+  label: string;
+  value: number | null;
+  onChange: (value: number | null) => void;
+  min: number;
+  max: number;
+  step?: number;
+  disabled: boolean;
+  allowEmpty?: boolean;
+  helperText?: string;
+}) {
+  return (
+    <TextField
+      size="small"
+      type="number"
+      label={label}
+      value={value ?? ''}
+      disabled={disabled}
+      helperText={helperText}
+      onChange={(event) => {
+        const text = event.target.value;
+        if (text === '') onChange(allowEmpty ? null : min);
+        else onChange(Number(text));
+      }}
+      slotProps={{ htmlInput: { min, max, step } }}
+      sx={{ width: 170 }}
+    />
+  );
+}
+
+/** Leave Policy v3.0: each rule applies only once it is switched on. */
+function PolicyRules({
+  rules,
+  onChange,
+}: {
+  rules: LeaveRuleSettings;
+  onChange: (patch: Partial<LeaveRuleSettings>) => void;
+}) {
+  return (
+    <Box>
+      <Typography sx={{ fontSize: 13, fontWeight: 800 }}>Leave Policy v3.0 rules</Typography>
+      <Typography sx={{ fontSize: 11.5, color: 'text.secondary', maxWidth: 760 }}>
+        Each rule applies only while it is switched on. Application rules are checked when someone
+        applies for leave; existing requests are not changed.
+      </Typography>
+      <Stack spacing={1} sx={{ mt: 1.25 }}>
+        <RuleRow
+          title="Pro-rata credit for new joiners"
+          description="In the joining month, Casual/Sick and Privilege leave are credited for the share of the month from the date of joining (rounded to the nearest half day). Uses the joining date set in People."
+          enabled={rules.proRataJoiningMonth}
+          onToggle={(enabled) => onChange({ proRataJoiningMonth: enabled })}
+        />
+        <RuleRow
+          title="Privilege leave accumulation limit"
+          description="Privilege leave builds up only to this limit; monthly credits that would go above it lapse."
+          enabled={rules.earnedBalanceCap.enabled}
+          onToggle={(enabled) =>
+            onChange({ earnedBalanceCap: { ...rules.earnedBalanceCap, enabled } })
+          }
+        >
+          <NumberField
+            label="Limit (days)"
+            value={rules.earnedBalanceCap.maxDays}
+            min={1}
+            max={365}
+            step={0.5}
+            disabled={!rules.earnedBalanceCap.enabled}
+            onChange={(maxDays) =>
+              onChange({ earnedBalanceCap: { ...rules.earnedBalanceCap, maxDays: maxDays ?? 60 } })
+            }
+          />
+        </RuleRow>
+        <RuleRow
+          title="Advance notice for Privilege leave"
+          description="Privilege leave must be applied this many days before it starts. People can still apply sooner by marking it as unforeseen circumstances; approvers see that mark."
+          enabled={rules.earnedAdvanceNotice.enabled}
+          onToggle={(enabled) =>
+            onChange({ earnedAdvanceNotice: { ...rules.earnedAdvanceNotice, enabled } })
+          }
+        >
+          <NumberField
+            label="Notice (days)"
+            value={rules.earnedAdvanceNotice.days}
+            min={1}
+            max={90}
+            disabled={!rules.earnedAdvanceNotice.enabled}
+            onChange={(days) =>
+              onChange({ earnedAdvanceNotice: { ...rules.earnedAdvanceNotice, days: days ?? 7 } })
+            }
+          />
+        </RuleRow>
+        <RuleRow
+          title="Deadline for Casual/Sick leave already taken"
+          description="Casual/Sick leave taken in the past must be applied within this many working days after returning, or by the payroll cutoff, whichever is earlier. Later applications are refused and must go through HR."
+          enabled={rules.casualLateApplication.enabled}
+          onToggle={(enabled) =>
+            onChange({ casualLateApplication: { ...rules.casualLateApplication, enabled } })
+          }
+        >
+          <NumberField
+            label="Working days"
+            value={rules.casualLateApplication.workingDays}
+            min={0}
+            max={30}
+            disabled={!rules.casualLateApplication.enabled}
+            onChange={(workingDays) =>
+              onChange({
+                casualLateApplication: {
+                  ...rules.casualLateApplication,
+                  workingDays: workingDays ?? 3,
+                },
+              })
+            }
+          />
+          <NumberField
+            label="Payroll cutoff day"
+            value={rules.casualLateApplication.payrollCutoffDay}
+            min={1}
+            max={31}
+            allowEmpty
+            helperText="Day of month; empty = none"
+            disabled={!rules.casualLateApplication.enabled}
+            onChange={(payrollCutoffDay) =>
+              onChange({
+                casualLateApplication: { ...rules.casualLateApplication, payrollCutoffDay },
+              })
+            }
+          />
+        </RuleRow>
+        <RuleRow
+          title="Sandwich rule for unplanned leave"
+          description="For leave applied on or after its first day (unplanned / uninformed), weekly offs and holidays between the first and last day of leave count as leave and are deducted."
+          enabled={rules.sandwichUnplannedLeave}
+          onToggle={(enabled) => onChange({ sandwichUnplannedLeave: enabled })}
+        />
+        <RuleRow
+          title="Medical certificate for sick leave"
+          description="People choose Casual or Sick when applying Casual/Sick leave. Sick leave longer than this needs a medical certificate from a registered medical practitioner; the request is marked for approvers and HR."
+          enabled={rules.sickCertificate.enabled}
+          onToggle={(enabled) =>
+            onChange({ sickCertificate: { ...rules.sickCertificate, enabled } })
+          }
+        >
+          <NumberField
+            label="More than (days)"
+            value={rules.sickCertificate.afterDays}
+            min={0.5}
+            max={30}
+            step={0.5}
+            disabled={!rules.sickCertificate.enabled}
+            onChange={(afterDays) =>
+              onChange({ sickCertificate: { ...rules.sickCertificate, afterDays: afterDays ?? 2 } })
+            }
+          />
+        </RuleRow>
+        <RuleRow
+          title="Unpaid leave only after paid leave is used up"
+          description="Unpaid (no pay) leave can be applied only when the person has no Casual/Sick, Privilege or Comp off balance they are allowed to use."
+          enabled={rules.unpaidOnlyWhenExhausted}
+          onToggle={(enabled) => onChange({ unpaidOnlyWhenExhausted: enabled })}
+        />
+      </Stack>
+    </Box>
   );
 }

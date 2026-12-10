@@ -535,12 +535,26 @@ describe.skipIf(!baseUri)('session features with MongoDB', () => {
         ),
       ).rejects.toMatchObject({ status: 409, code: 'AUTO_STOP_NOT_PENDING' });
 
-      await autoStop.confirmAutoStop(
-        String(person._id),
-        'aaaaaaaaaaaaaaaaaaaaaaaa',
-        String(forgotten._id),
-        now,
-      );
+      // Answered days later: Friday is also recorded from 07:00 to the next 07:00
+      // and waits in Catch-up for the same question.
+      expect(
+        await autoStop.confirmAutoStop(
+          String(person._id),
+          'aaaaaaaaaaaaaaaaaaaaaaaa',
+          String(forgotten._id),
+          now,
+        ),
+      ).toEqual({ workDate: '2026-11-19', continuedOn: '2026-11-20', continuation: 'stopped' });
+      const friday = await WorkSession.findOne({ employeeId: person._id, workDate: '2026-11-20' })
+        .lean()
+        .exec();
+      expect(friday).toMatchObject({
+        status: 'auto_stopped',
+        startedAt: new Date('2026-11-20T01:30:00Z'),
+        stoppedAt: new Date('2026-11-21T01:30:00Z'),
+        durationMinutes: 1440,
+        continuedFromSessionId: forgotten._id,
+      });
       const confirmed = await WorkSession.findById(forgotten._id).lean();
       expect(confirmed).toMatchObject({ status: 'completed', durationMinutes: 1278 });
       expect(confirmed?.stopConfirmedAt).toEqual(now);
@@ -562,6 +576,73 @@ describe.skipIf(!baseUri)('session features with MongoDB', () => {
           now,
         ),
       ).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('continues the timecard from 07:00 when the employee was still working', async () => {
+      const autoStop = await import('../src/modules/timecard/auto-stop.service.js');
+      const user = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+      // Monday 2026-11-23 from 09:00 India time, still running on Tuesday morning.
+      const runOn = async (code: string) => {
+        const person = await employee(code);
+        const session = await WorkSession.create({
+          employeeId: person._id,
+          workDate: '2026-11-23',
+          startedAt: new Date('2026-11-23T03:30:00Z'),
+          status: 'running',
+          startMetadata: metadata,
+          shiftName: 'General',
+          workMode: 'home',
+        });
+        return { person, session };
+      };
+      const tuesday0700 = new Date('2026-11-24T01:30:00Z');
+
+      // Not started again yet: a timecard runs from exactly 07:00 Tuesday.
+      const first = await runOn('TCD010');
+      const at0930 = new Date('2026-11-24T04:00:00Z');
+      await autoStop.autoStopStaleSessions(at0930);
+      expect(
+        await autoStop.confirmAutoStop(
+          String(first.person._id),
+          user,
+          String(first.session._id),
+          at0930,
+        ),
+      ).toMatchObject({ continuedOn: '2026-11-24', continuation: 'started' });
+      const running = await WorkSession.findOne({
+        employeeId: first.person._id,
+        status: 'running',
+      }).lean();
+      expect(running).toMatchObject({
+        workDate: '2026-11-24',
+        startedAt: tuesday0700,
+        shiftName: 'General',
+        workMode: 'home',
+        continuedFromSessionId: first.session._id,
+      });
+      expect((await WorkSession.findById(first.session._id).lean())?.stoppedAt).toEqual(
+        tuesday0700,
+      );
+
+      // Pressed Start at 10:00 Tuesday first: that session now starts at 07:00.
+      const second = await runOn('TCD011');
+      const at1000 = new Date('2026-11-24T04:30:00Z');
+      await startTimecard(String(second.person._id), metadata, {}, at1000);
+      const at1200 = new Date('2026-11-24T06:30:00Z');
+      expect(
+        await autoStop.confirmAutoStop(
+          String(second.person._id),
+          user,
+          String(second.session._id),
+          at1200,
+        ),
+      ).toMatchObject({ continuation: 'extended' });
+      const tuesday = await WorkSession.find({
+        employeeId: second.person._id,
+        workDate: '2026-11-24',
+      }).lean();
+      expect(tuesday).toHaveLength(1);
+      expect(tuesday[0]).toMatchObject({ status: 'running', startedAt: tuesday0700 });
     });
 
     it('still refuses a second start on the same day', async () => {

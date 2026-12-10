@@ -2,6 +2,7 @@ import type {
   CreateLeaveRequest,
   HolidayDto,
   LeaveApprovalRoutePreviewDto,
+  LeaveAttachmentContentDto,
   LeaveBalanceDto,
   LeaveDecisionRequest,
   LeaveLedgerEntryDto,
@@ -120,5 +121,49 @@ export function useLeaveApprovals() {
     historyError: history.error,
     decide: (requestId: string, input: LeaveDecisionRequest) =>
       decision.mutateAsync({ requestId, input }),
+  };
+}
+
+interface LeaveAttachmentResponse {
+  attachment: LeaveAttachmentContentDto;
+}
+
+export const LEAVE_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+export const LEAVE_ATTACHMENT_ACCEPT = 'application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png';
+
+/** Upload, open and remove documents (e.g. medical certificates) on leave requests. */
+export function useLeaveAttachments() {
+  const { request } = useAuth();
+  const queryClient = useQueryClient();
+  const upload = useMutation({
+    mutationFn: async ({ requestId, file }: { requestId: string; file: File }) =>
+      request<LeaveResponse>(`/api/v1/leaves/${requestId}/attachments`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-file-name': encodeURIComponent(file.name),
+        },
+        body: await file.arrayBuffer(),
+      }),
+    onSuccess: () => refreshLeaveQueries(queryClient),
+  });
+  const remove = useMutation({
+    mutationFn: ({ requestId, attachmentId }: { requestId: string; attachmentId: string }) =>
+      request<LeaveResponse>(`/api/v1/leaves/${requestId}/attachments/${attachmentId}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => refreshLeaveQueries(queryClient),
+  });
+  return {
+    isUpdating: upload.isPending || remove.isPending,
+    error: upload.error ?? remove.error,
+    upload: (requestId: string, file: File) => upload.mutateAsync({ requestId, file }),
+    remove: (requestId: string, attachmentId: string) =>
+      remove.mutateAsync({ requestId, attachmentId }),
+    /** The document's content, to open in a new tab or download. */
+    fetch: (requestId: string, attachmentId: string) =>
+      request<LeaveAttachmentResponse>(
+        `/api/v1/leaves/${requestId}/attachments/${attachmentId}`,
+      ).then((response) => response.attachment),
   };
 }

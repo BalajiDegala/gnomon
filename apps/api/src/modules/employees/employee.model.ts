@@ -74,7 +74,8 @@ const hrProfileSchema = new Schema(
     fullName: { type: String, required: true, trim: true },
     // Manually created people may have no designation yet.
     designation: { type: String, default: '', trim: true },
-    departmentName: { type: String, required: true, trim: true },
+    // Empty until known, e.g. a directory (AD) account with no department set.
+    departmentName: { type: String, default: '', trim: true },
     leaveApprover1Name: { type: String, default: null, trim: true },
     leaveApprover2Name: { type: String, default: null, trim: true },
     approver1EmployeeId: { type: Schema.Types.ObjectId, ref: 'Employee', default: null },

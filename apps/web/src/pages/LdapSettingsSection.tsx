@@ -285,7 +285,7 @@ export function LdapSettingsSection({ onSaved }: { onSaved: (message: string) =>
                     onChange={(event) => update({ autoCreateUsers: event.target.checked })}
                   />
                 }
-                label="Add new people on first sign-in"
+                label="Add new people on first sign-in (only those with an Emp ID)"
               />
               <FormControlLabel
                 control={

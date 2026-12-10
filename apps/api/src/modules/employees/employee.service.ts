@@ -11,6 +11,7 @@ import { Types, type QueryFilter } from 'mongoose';
 import { HttpError } from '../../middleware/errors.js';
 import { AttendanceEvent } from '../attendance/attendance-event.model.js';
 import { User } from '../auth/user.model.js';
+import { LeaveLedgerEntry } from '../leave-policy/leave-ledger.model.js';
 import { LeaveBalance, LeaveRequest } from '../leaves/leave.model.js';
 import { Notification } from '../notifications/notification.model.js';
 import { DailyTimecard } from '../reconciliation/daily-timecard.model.js';
@@ -423,6 +424,8 @@ export async function deleteEmployee(user: AuthUser, employeeId: string): Promis
     ShowAssignment.deleteMany({ employeeId: id }).exec(),
     EmployeeLocationAssignment.deleteMany({ employeeId: id }).exec(),
     LeaveBalance.deleteMany({ employeeId: id }).exec(),
+    // Credits and corrections for a person with no leave requests.
+    LeaveLedgerEntry.deleteMany({ employeeId: id }).exec(),
     Notification.deleteMany({ recipientEmployeeId: id }).exec(),
     // Derived daily rows (e.g. "absent" days) with no underlying records.
     DailyTimecard.deleteMany({ employeeId: id }).exec(),

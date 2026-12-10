@@ -1,4 +1,9 @@
-import { defaultLdapSyncExclusions, isExcludedFromSync, type LdapSyncResult } from '@gnomon/shared';
+import {
+  defaultLdapSyncExclusions,
+  isExcludedFromSync,
+  ldapSyncNoEmpIdReason,
+  type LdapSyncResult,
+} from '@gnomon/shared';
 import { randomBytes } from 'node:crypto';
 
 import bcrypt from 'bcryptjs';
@@ -86,10 +91,19 @@ function sanitizeCode(value: string): string {
     .slice(0, 40);
 }
 
+/**
+ * The Emp ID the directory gives for a person, or null. Only a value that looks
+ * like a code counts (letters/digits with at least one digit, e.g. DDIH0123), so
+ * a location or other text in the mapped attribute is not taken for an Emp ID.
+ */
+export function directoryEmployeeCode(profile: Pick<LdapProfile, 'employeeId'>): string | null {
+  const raw = profile.employeeId?.trim() ?? '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/.test(raw) || !/\d/.test(raw)) return null;
+  return sanitizeCode(raw);
+}
+
 async function uniqueEmployeeCode(profile: LdapProfile): Promise<string> {
-  const base =
-    (profile.employeeId && sanitizeCode(profile.employeeId)) ||
-    `AD-${sanitizeCode(profile.username) || 'USER'}`;
+  const base = directoryEmployeeCode(profile) ?? `AD-${sanitizeCode(profile.username) || 'USER'}`;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const code = attempt === 0 ? base : `${base}-${attempt + 1}`;
     if (!(await Employee.exists({ employeeCode: code }))) return code;
@@ -202,10 +216,32 @@ async function notifyAdministrators(
   }
 }
 
+/**
+ * The HR details a directory account provides: login ID, mail, name, job title
+ * and department. Always recorded, so directory people have a login ID even when
+ * the directory has no department for them (an administrator, the user
+ * directory CSV or a later sync can fill it in).
+ */
+function hrProfileFromDirectory(profile: LdapProfile, email: string) {
+  return {
+    source: 'users_csv' as const,
+    userId: profile.username,
+    mailId: email,
+    fullName: profile.displayName ?? `${profile.firstName} ${profile.lastName}`.trim(),
+    designation: profile.designation ?? '',
+    departmentName: profile.department ?? '',
+    leaveApprover1Name: null,
+    leaveApprover2Name: null,
+    approver1EmployeeId: null,
+    approver2EmployeeId: null,
+    emailTriggers: [],
+    importedAt: new Date(),
+  };
+}
+
 /** A new Gnomon person from a directory profile (Employee role is granted with the account). */
 async function createEmployeeFromProfile(profile: LdapProfile) {
   const email = profile.email ?? `${profile.username}@gnomon.invalid`;
-  const fullName = profile.displayName ?? `${profile.firstName} ${profile.lastName}`.trim();
   const created = await Employee.create({
     employeeCode: await uniqueEmployeeCode(profile),
     firstName: profile.firstName,
@@ -217,22 +253,7 @@ async function createEmployeeFromProfile(profile: LdapProfile) {
     locationId: null,
     attendanceIdentity: null,
     profileSource: 'ldap',
-    hrProfile: profile.department
-      ? {
-          source: 'users_csv',
-          userId: profile.username,
-          mailId: email,
-          fullName,
-          designation: profile.designation ?? '',
-          departmentName: profile.department,
-          leaveApprover1Name: null,
-          leaveApprover2Name: null,
-          approver1EmployeeId: null,
-          approver2EmployeeId: null,
-          emailTriggers: [],
-          importedAt: new Date(),
-        }
-      : null,
+    hrProfile: hrProfileFromDirectory(profile, email),
     status: 'active',
   });
   return created;
@@ -290,6 +311,7 @@ export async function resolveLdapAccount(
       existing.user.ldapDn = profile.dn;
       await existing.user.save();
     }
+    await grantEmployeeRole(existing.user._id, existing.user.employeeId);
     return existing.user;
   }
 
@@ -302,6 +324,15 @@ export async function resolveLdapAccount(
     }
   } else {
     if (!settings.autoCreateUsers) {
+      throw new HttpError(
+        403,
+        'Your directory account is not set up in Gnomon yet. Please contact an administrator.',
+        'LDAP_ACCOUNT_NOT_PROVISIONED',
+      );
+    }
+    if (!directoryEmployeeCode(profile)) {
+      // Only people with an Emp ID come from the directory; everyone else is
+      // added through the users CSV first.
       throw new HttpError(
         403,
         'Your directory account is not set up in Gnomon yet. Please contact an administrator.',
@@ -338,8 +369,12 @@ function personName(
 
 /**
  * Brings Gnomon in line with the directory:
- * - every enabled directory person gets a Gnomon person and an account with the
- *   Employee role (existing people are matched, never duplicated);
+ * - existing people (matched by login, email or Emp ID, never duplicated) get a
+ *   directory sign-in; their details are left as they are, only blanks are
+ *   filled in;
+ * - a directory person who is not in Gnomon yet is added only when the
+ *   directory has an Emp ID for them; the rest are skipped and listed;
+ * - everyone with an account has the Employee role;
  * - accounts whose directory entry is disabled or gone are disabled, and
  *   re-enabled if the entry comes back. A run that would disable more than 10%
  *   of directory accounts at once disables nobody and reports it instead.
@@ -454,6 +489,9 @@ export async function syncDirectory(
       if (await refreshDirectoryProfile(existing.user.employeeId, person, options.dryRun)) {
         result.updated += 1;
       }
+      if (!options.dryRun) {
+        await grantEmployeeRole(existing.user._id, existing.user.employeeId);
+      }
       continue;
     }
 
@@ -472,6 +510,10 @@ export async function syncDirectory(
       continue;
     }
 
+    if (!directoryEmployeeCode(person)) {
+      result.skipped.push({ name, reason: ldapSyncNoEmpIdReason });
+      continue;
+    }
     result.created += 1;
     sample('created', name, person.username);
     createdPeople.push(name);
@@ -530,11 +572,13 @@ export async function syncDirectory(
   }
 
   result.ok = true;
+  const noEmpId = result.skipped.filter((item) => item.reason === ldapSyncNoEmpIdReason).length;
   result.message = [
     `${result.created} added`,
     `${result.linked} linked`,
     `${result.deactivated} disabled`,
     `${result.reactivated} re-enabled`,
+    ...(noEmpId ? [`${noEmpId} not added (no Emp ID in the directory)`] : []),
     ...(result.heldBack
       ? [
           `${result.heldBack} not disabled: more than ${Math.round(MAX_DEACTIVATION_SHARE * 100)}% of directory accounts at once — check the base DN and filter`,
@@ -549,7 +593,10 @@ export async function syncDirectory(
   return result;
 }
 
-/** Keeps directory-created profiles' name and department in line with the directory. */
+/**
+ * Fills in what a directory-created profile is missing (login ID, department,
+ * job title). Details already in Gnomon are never overwritten.
+ */
 async function refreshDirectoryProfile(
   employeeId: Types.ObjectId,
   person: LdapProfile,
@@ -558,17 +605,23 @@ async function refreshDirectoryProfile(
   const employee = await Employee.findById(employeeId).lean().exec();
   if (!employee || employee.profileSource !== 'ldap') return false;
   const set: Record<string, unknown> = {};
-  if (person.firstName && person.firstName !== employee.firstName) set.firstName = person.firstName;
-  if (person.lastName && person.lastName !== employee.lastName) set.lastName = person.lastName;
-  if (employee.hrProfile) {
-    if (person.department && person.department !== employee.hrProfile.departmentName) {
+  if (person.firstName && !employee.firstName) set.firstName = person.firstName;
+  if (person.lastName && !employee.lastName) set.lastName = person.lastName;
+  if (!employee.hrProfile) {
+    // Created before directory people always had a profile: add it now.
+    set.hrProfile = hrProfileFromDirectory(person, person.email ?? employee.email);
+  } else {
+    if (!employee.hrProfile.userId) set['hrProfile.userId'] = person.username;
+    if (person.department && !employee.hrProfile.departmentName) {
       set['hrProfile.departmentName'] = person.department;
     }
-    if (person.designation && person.designation !== employee.hrProfile.designation) {
+    if (person.designation && !employee.hrProfile.designation) {
       set['hrProfile.designation'] = person.designation;
     }
-    const fullName = person.displayName ?? `${person.firstName} ${person.lastName}`.trim();
-    if (fullName !== employee.hrProfile.fullName) set['hrProfile.fullName'] = fullName;
+    if (!employee.hrProfile.fullName) {
+      set['hrProfile.fullName'] =
+        person.displayName ?? `${person.firstName} ${person.lastName}`.trim();
+    }
   }
   if (Object.keys(set).length === 0) return false;
   if (!dryRun) await Employee.updateOne({ _id: employeeId }, { $set: set }).exec();

@@ -40,7 +40,7 @@ function option(
     employeeCode: employee.employeeCode,
     displayName: employeeName(employee),
     email: employee.hrProfile?.mailId ?? employee.email,
-    departmentName: employee.hrProfile?.departmentName ?? null,
+    departmentName: employee.hrProfile?.departmentName || null,
     ...readiness,
   };
 }

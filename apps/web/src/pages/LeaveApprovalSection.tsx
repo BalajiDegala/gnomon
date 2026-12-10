@@ -15,7 +15,8 @@ import { CalendarDays, Check, CheckCircle2, Inbox, X } from 'lucide-react';
 import { useState } from 'react';
 
 import { useLeaveApprovals } from '../lib/leaves';
-import { leaveTypeLabels } from './LeavePage';
+import { LeaveAttachments } from '../components/LeaveAttachments';
+import { LeavePolicyFlags, leaveTypeLabels } from './LeavePage';
 
 export function LeaveApprovalSection() {
   const approvals = useLeaveApprovals();
@@ -154,7 +155,11 @@ function LeaveApprovalCard({
               {leaveTypeLabels[request.leaveType]} · {request.startDate}
               {request.endDate !== request.startDate ? ` – ${request.endDate}` : ''} ·{' '}
               {request.requestedDays} day{request.requestedDays === 1 ? '' : 's'}
+              {request.casualKind === 'sick' ? ' · Sick' : ''}
             </Typography>
+            <Box sx={{ mt: 1 }}>
+              <LeavePolicyFlags request={request} />
+            </Box>
             <Box
               sx={{
                 mt: 1.5,
@@ -168,6 +173,9 @@ function LeaveApprovalCard({
                 Private employee reason
               </Typography>
               <Typography sx={{ mt: 0.25, fontSize: 12 }}>{request.reason}</Typography>
+            </Box>
+            <Box sx={{ mt: 1.5 }}>
+              <LeaveAttachments request={request} canManage={false} />
             </Box>
           </Box>
           <Stack sx={{ width: { md: 330 }, flex: '0 0 auto' }} spacing={1.2}>

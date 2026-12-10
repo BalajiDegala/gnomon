@@ -70,8 +70,9 @@ export function AutoStoppedTimecards({
             </Typography>
             <Typography sx={{ mt: 0.35, color: 'text.secondary', fontSize: 12, maxWidth: 720 }}>
               Your timecard was still running when the workday ended at 07:00, so it was stopped
-              then. If you really worked until 07:00, confirm it. Otherwise enter the time you
-              actually left; that goes to your manager for approval.
+              then. If you kept working through 07:00, choose It's correct: the day ends at 07:00
+              and your timecard carries on from 07:00 the next day until you stop it. If you had
+              left earlier, change the exit time; that goes to your manager for approval.
             </Typography>
           </Box>
         </Stack>
@@ -164,7 +165,7 @@ function AutoStoppedRow({
                 })
               }
             >
-              It's correct – save
+              It's correct – I kept working
             </Button>
             <Button
               variant="outlined"

@@ -1,3 +1,4 @@
+import type { LeaveRuleSettings } from '@gnomon/shared';
 import { Alert, Box, Chip, Stack } from '@mui/material';
 import { useState } from 'react';
 
@@ -11,13 +12,25 @@ import { parseEnumValue, useUrlQueryState } from '../lib/url-query-state';
 import { LeavePolicySection } from './LeavePolicySection';
 
 const tabs = ['people', 'settings', 'history'] as const;
+
+function activeRuleCount(rules: LeaveRuleSettings): number {
+  return [
+    rules.proRataJoiningMonth,
+    rules.earnedBalanceCap.enabled,
+    rules.earnedAdvanceNotice.enabled,
+    rules.casualLateApplication.enabled,
+    rules.sandwichUnplannedLeave,
+    rules.sickCertificate.enabled,
+    rules.unpaidOnlyWhenExhausted,
+  ].filter(Boolean).length;
+}
 type Tab = (typeof tabs)[number];
 
 /**
  * Leave policy: everyone's leave rules and balances with this month's credit
  * (people & credits), the policy itself (settings) and every change (history).
  */
-export function LeavePolicyPage() {
+export function LeavePolicyPage({ embedded = false }: { embedded?: boolean } = {}) {
   const admin = useLeavePolicyAdministration();
   const [tab, setTab] = useUrlQueryState<Tab>('tab', 'people', (value) =>
     parseEnumValue(value, tabs),
@@ -37,16 +50,19 @@ export function LeavePolicyPage() {
           : 'Automatic monthly credit is off',
         `Casual/Sick ${policy.casualYearEnd === 'lapse' ? 'lapses' : 'carries forward'} at year end`,
         `Comp off expires after ${policy.compOffExpiryDays} days`,
+        `${activeRuleCount(policy.rules)} of 7 Leave Policy v3.0 rules on`,
       ]
     : [];
 
   return (
     <Stack spacing={2.5} sx={{ width: '100%', maxWidth: 1600, mx: 'auto' }}>
-      <PageHeader
-        eyebrow="HR & ADMIN"
-        title="Leave policy"
-        meta="Monthly credits, probation and contract rules, comp off and every balance change — for everyone in one place."
-      />
+      {!embedded && (
+        <PageHeader
+          eyebrow="HR & ADMIN"
+          title="Leave policy"
+          meta="Monthly credits, probation and contract rules, comp off and every balance change — for everyone in one place."
+        />
+      )}
       {summary.length > 0 && (
         <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
           {summary.map((line) => (

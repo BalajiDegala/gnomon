@@ -14,7 +14,11 @@ import { authRouter } from './modules/auth/auth.routes.js';
 import { calendarRouter } from './modules/calendar/calendar.routes.js';
 import { employeeRouter } from './modules/employees/employee.routes.js';
 import { importRouter } from './modules/imports/import.routes.js';
-import { leaveApprovalRouter, leaveRouter } from './modules/leaves/leave.routes.js';
+import {
+  leaveApprovalRouter,
+  leaveAttachmentRouter,
+  leaveRouter,
+} from './modules/leaves/leave.routes.js';
 import { notificationRouter } from './modules/notifications/notification.routes.js';
 import {
   approvalPolicyAdministrationRouter,
@@ -32,6 +36,7 @@ import {
 import { securityAdministrationRouter } from './modules/roles/security.routes.js';
 import { leavePolicyAdministrationRouter } from './modules/leave-policy/leave-policy.routes.js';
 import { ldapAdministrationRouter } from './modules/settings/ldap.routes.js';
+import { sitePreferencesAdministrationRouter } from './modules/settings/site-preferences.routes.js';
 import { smtpAdministrationRouter } from './modules/settings/smtp.routes.js';
 import { tipsAdministrationRouter, tipsRouter } from './modules/settings/tips.routes.js';
 import { shiftAdministrationRouter } from './modules/shifts/shift.routes.js';
@@ -80,6 +85,8 @@ app.use('/api/v1/announcements', announcementRouter);
 app.use('/api/v1/calendar', calendarRouter);
 app.use('/api/v1/employees', employeeRouter);
 app.use('/api/v1/imports', importRouter);
+// Before leaveRouter, which requires leave:create for everything under /leaves.
+app.use('/api/v1/leaves', leaveAttachmentRouter);
 app.use('/api/v1/leaves', leaveRouter);
 app.use('/api/v1/approvals/leaves', leaveApprovalRouter);
 app.use('/api/v1/notifications', notificationRouter);
@@ -94,6 +101,7 @@ app.use('/api/v1/administration/smtp', smtpAdministrationRouter);
 app.use('/api/v1/administration/ldap', ldapAdministrationRouter);
 app.use('/api/v1/administration/leave-policy', leavePolicyAdministrationRouter);
 app.use('/api/v1/administration/tips', tipsAdministrationRouter);
+app.use('/api/v1/administration/site-preferences', sitePreferencesAdministrationRouter);
 app.use('/api/v1/tips', tipsRouter);
 app.use('/api/v1/reconciliation', reconciliationRouter);
 app.use('/api/v1/reports/events', systemEventRouter);

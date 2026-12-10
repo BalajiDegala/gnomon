@@ -299,6 +299,14 @@ const entries: CatalogEntry[] = [
     message: 'Created employee',
   },
   {
+    method: 'POST',
+    pattern: '/employees/bulk',
+    category: 'employee',
+    action: 'employee.bulk_action',
+    message: 'Deleted or deactivated employees in bulk',
+    capture: ['action', 'excludeFromDirectorySync'],
+  },
+  {
     method: 'PATCH',
     pattern: '/employees/:employeeId',
     category: 'employee',
@@ -415,6 +423,14 @@ const entries: CatalogEntry[] = [
     category: 'administration',
     action: 'admin.smtp_updated',
     message: 'Updated email (SMTP) settings',
+  },
+  {
+    method: 'POST',
+    pattern: '/administration/site-preferences/import',
+    category: 'administration',
+    action: 'admin.site_preferences_imported',
+    message: 'Previewed or imported site preferences from a JSON file',
+    capture: ['sections', 'dryRun'],
   },
   {
     method: 'POST',

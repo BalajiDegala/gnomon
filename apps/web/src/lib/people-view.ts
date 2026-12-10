@@ -69,8 +69,7 @@ const sourceLabels: Record<Person['profileSource'], string> = {
 
 export function personDepartment(person: Person): string | null {
   return (
-    person.hrProfile?.departmentName ??
-    person.biometricProfile?.departmentName ??
+    (person.hrProfile?.departmentName || person.biometricProfile?.departmentName) ??
     person.attendanceIdentity?.departmentName ??
     null
   );
