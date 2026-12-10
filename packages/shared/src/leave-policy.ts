@@ -43,6 +43,67 @@ export type EmploymentLeavePolicy = z.infer<typeof EmploymentLeavePolicySchema>;
 
 const MonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
 
+/**
+ * Leave Policy v3.0 rules. Each one is off until HR switches it on, so saving
+ * the policy never changes behaviour by surprise.
+ */
+export const LeaveRuleSettingsSchema = z.object({
+  /** New joiners: the joining month's credit is pro-rata to the joining date. */
+  proRataJoiningMonth: z.boolean(),
+  /** Privilege leave accumulates only up to this many days; credits above it lapse. */
+  earnedBalanceCap: z.object({ enabled: z.boolean(), maxDays: days(365) }),
+  /** Privilege leave must be applied this many calendar days ahead, unless unforeseen. */
+  earnedAdvanceNotice: z.object({
+    enabled: z.boolean(),
+    days: z.number().int().min(1).max(90),
+  }),
+  /**
+   * Casual/sick leave taken in the past must be applied within this many working
+   * days after returning, or by the payroll cutoff, whichever is earlier.
+   */
+  casualLateApplication: z.object({
+    enabled: z.boolean(),
+    workingDays: z.number().int().min(0).max(30),
+    /** Day of the month payroll closes (null = no cutoff check). */
+    payrollCutoffDay: z.number().int().min(1).max(31).nullable(),
+  }),
+  /** Unplanned leave: weekly offs and holidays inside the range count as leave. */
+  sandwichUnplannedLeave: z.boolean(),
+  /** Sick leave longer than this many days needs a medical certificate. */
+  sickCertificate: z.object({
+    enabled: z.boolean(),
+    afterDays: z.number().min(0.5).max(30),
+  }),
+  /** Unpaid leave only once the paid leave balances are used up. */
+  unpaidOnlyWhenExhausted: z.boolean(),
+});
+export type LeaveRuleSettings = z.infer<typeof LeaveRuleSettingsSchema>;
+
+export const defaultLeaveRuleSettings: LeaveRuleSettings = {
+  proRataJoiningMonth: false,
+  earnedBalanceCap: { enabled: false, maxDays: 60 },
+  earnedAdvanceNotice: { enabled: false, days: 7 },
+  casualLateApplication: { enabled: false, workingDays: 3, payrollCutoffDay: null },
+  sandwichUnplannedLeave: false,
+  sickCertificate: { enabled: false, afterDays: 2 },
+  unpaidOnlyWhenExhausted: false,
+};
+
+/** Fills rules missing from a stored policy (saved before the rule existed) with defaults. */
+export function withRuleDefaults(stored: unknown): LeaveRuleSettings {
+  const value = (stored && typeof stored === 'object' ? stored : {}) as Record<string, unknown>;
+  const merged: Record<string, unknown> = { ...defaultLeaveRuleSettings };
+  for (const [key, fallback] of Object.entries(defaultLeaveRuleSettings)) {
+    const current = value[key];
+    if (current === undefined || current === null) continue;
+    merged[key] =
+      typeof fallback === 'object' && typeof current === 'object'
+        ? { ...fallback, ...current }
+        : current;
+  }
+  return LeaveRuleSettingsSchema.parse(merged);
+}
+
 export const LeavePolicySettingsSchema = z.object({
   employmentTypes: z.object({
     permanent: EmploymentLeavePolicySchema,
@@ -61,6 +122,8 @@ export const LeavePolicySettingsSchema = z.object({
   earnedCarryForwardCap: days(365).nullable(),
   /** Comp off expires this many days after the day worked. */
   compOffExpiryDays: z.number().int().min(1).max(365),
+  /** Leave Policy v3.0 rules, each switched on separately. */
+  rules: LeaveRuleSettingsSchema.default(defaultLeaveRuleSettings),
 });
 export type LeavePolicySettings = z.infer<typeof LeavePolicySettingsSchema>;
 
@@ -84,6 +147,7 @@ export const defaultLeavePolicySettings: LeavePolicySettings = {
   casualYearEnd: 'lapse',
   earnedCarryForwardCap: null,
   compOffExpiryDays: 90,
+  rules: defaultLeaveRuleSettings,
 };
 
 export const LeavePolicySettingsDtoSchema = LeavePolicySettingsSchema.extend({
@@ -202,6 +266,24 @@ export const LeaveRulesDtoSchema = z.object({
   probationEndDate: z.string().date().nullable(),
   /** Leave types they may not apply for, with the reason shown to them. */
   blocked: z.array(z.object({ leaveType: LeaveTypeSchema, reason: z.string() })),
+  /** Application rules currently switched on (so the form can explain them up front). */
+  application: z
+    .object({
+      earnedNoticeDays: z.number().int().nullable(),
+      casualLateApplication: z
+        .object({ workingDays: z.number().int(), payrollCutoffDay: z.number().int().nullable() })
+        .nullable(),
+      sandwichUnplannedLeave: z.boolean(),
+      sickCertificateAfterDays: z.number().nullable(),
+      unpaidOnlyWhenExhausted: z.boolean(),
+    })
+    .default({
+      earnedNoticeDays: null,
+      casualLateApplication: null,
+      sandwichUnplannedLeave: false,
+      sickCertificateAfterDays: null,
+      unpaidOnlyWhenExhausted: false,
+    }),
 });
 export type LeaveRulesDto = z.infer<typeof LeaveRulesDtoSchema>;
 

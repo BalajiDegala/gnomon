@@ -3,6 +3,27 @@ import { z } from 'zod';
 export const LeaveTypeSchema = z.enum(['casual', 'earned', 'comp_off', 'unpaid']);
 export type LeaveType = z.infer<typeof LeaveTypeSchema>;
 
+/** Casual and sick leave share one balance; the kind decides the sick-leave rules. */
+export const LeaveCasualKindSchema = z.enum(['casual', 'sick']);
+export type LeaveCasualKind = z.infer<typeof LeaveCasualKindSchema>;
+
+/** A document attached to a leave request (e.g. a medical certificate). */
+export const LeaveAttachmentSummarySchema = z.object({
+  id: z.string(),
+  fileName: z.string(),
+  contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png']),
+  size: z.number().int().positive(),
+  uploadedAt: z.string().datetime(),
+});
+export type LeaveAttachmentSummary = z.infer<typeof LeaveAttachmentSummarySchema>;
+
+export const LeaveAttachmentContentDtoSchema = z.object({
+  fileName: z.string(),
+  contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png']),
+  dataBase64: z.string(),
+});
+export type LeaveAttachmentContentDto = z.infer<typeof LeaveAttachmentContentDtoSchema>;
+
 export const LeaveDayPartSchema = z.enum(['full_day', 'first_half', 'second_half']);
 export type LeaveDayPart = z.infer<typeof LeaveDayPartSchema>;
 
@@ -38,6 +59,15 @@ export const LeaveRequestDtoSchema = z.object({
   dayPart: LeaveDayPartSchema,
   requestedDays: z.number().positive(),
   workingDates: z.array(z.string().date()),
+  /** Unplanned leave: weekly offs / holidays inside the range counted as leave. */
+  sandwichDates: z.array(z.string().date()).default([]),
+  casualKind: LeaveCasualKindSchema.nullable().default(null),
+  /** Applied on or after the first day of leave. */
+  unplanned: z.boolean().default(false),
+  /** Privilege leave applied inside the notice period for unforeseen circumstances. */
+  unforeseen: z.boolean().default(false),
+  medicalCertificateRequired: z.boolean().default(false),
+  attachments: z.array(LeaveAttachmentSummarySchema).default([]),
   reason: z.string(),
   status: LeaveStatusSchema,
   approvalSteps: z.union([z.literal(1), z.literal(2)]),
@@ -82,6 +112,10 @@ export const CreateLeaveRequestSchema = z
     endDate: z.string().date(),
     dayPart: LeaveDayPartSchema.default('full_day'),
     reason: z.string().trim().min(5).max(1_000),
+    /** Casual leave only: casual or sick. */
+    casualKind: LeaveCasualKindSchema.optional(),
+    /** Privilege leave inside the advance-notice period, for unforeseen circumstances. */
+    unforeseen: z.boolean().optional(),
   })
   .superRefine((value, context) => {
     if (value.endDate < value.startDate) {

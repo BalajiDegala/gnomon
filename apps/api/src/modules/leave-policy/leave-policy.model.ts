@@ -34,6 +34,8 @@ const leavePolicySettingsSchema = new Schema<LeavePolicySettingsDocument>(
     casualYearEnd: { type: String, enum: ['lapse', 'carry'], required: true },
     earnedCarryForwardCap: { type: Number, default: null, min: 0 },
     compOffExpiryDays: { type: Number, required: true, min: 1, max: 365 },
+    /** Leave Policy v3.0 rules; validated by LeaveRuleSettingsSchema before saving. */
+    rules: { type: Schema.Types.Mixed, default: null },
     updatedByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true },

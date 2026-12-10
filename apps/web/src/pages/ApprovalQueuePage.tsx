@@ -74,7 +74,8 @@ import {
   parseShortSearch,
   useUrlQueryState,
 } from '../lib/url-query-state';
-import { leaveTypeLabels } from './LeavePage';
+import { LeaveAttachments } from '../components/LeaveAttachments';
+import { LeavePolicyFlags, leaveTypeLabels } from './LeavePage';
 
 type ApprovalTab = 'regularisations' | 'leave';
 type ApprovalView = 'pending' | 'decided';
@@ -965,7 +966,10 @@ function ApprovalDetails({ selected }: { selected: SelectedApproval }) {
       <DetailGrid
         values={[
           ['Employee code', request.employeeCode],
-          ['Leave type', leaveTypeLabels[request.leaveType]],
+          [
+            'Leave type',
+            `${leaveTypeLabels[request.leaveType]}${request.casualKind === 'sick' ? ' (Sick)' : ''}`,
+          ],
           ['Start date', request.startDate],
           ['End date', request.endDate],
           ['Day part', request.dayPart.replaceAll('_', ' ')],
@@ -975,7 +979,9 @@ function ApprovalDetails({ selected }: { selected: SelectedApproval }) {
           ['Approver 2 pool', request.approver2DisplayName ?? 'Not required'],
         ]}
       />
+      <LeavePolicyFlags request={request} />
       <Detail label="Private employee reason" value={request.reason} />
+      <LeaveAttachments request={request} canManage={false} />
       {request.decisions.length > 0 && (
         <Box>
           <Typography sx={{ mb: 0.75, color: 'text.secondary', fontSize: 11.5 }}>

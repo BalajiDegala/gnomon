@@ -1,9 +1,15 @@
 import {
+  isUnplannedLeave,
+  lateApplicationDeadline,
   leaveLedgerKindLabels,
+  needsMedicalCertificate,
+  noticeDaysGiven,
+  sandwichedDates,
   type LeaveLedgerEntryDto,
   type LeaveRulesDto,
 } from '@gnomon/shared';
 import type {
+  LeaveCasualKind,
   LeaveDayPart,
   LeaveRequestDto,
   LeaveStatus,
@@ -14,6 +20,7 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -23,9 +30,12 @@ import {
   Divider,
   Drawer,
   FormControl,
+  FormControlLabel,
   IconButton,
   InputLabel,
   MenuItem,
+  Radio,
+  RadioGroup,
   Select,
   Stack,
   TextField,
@@ -45,9 +55,10 @@ import { CatchUpBanner } from '../components/CatchUpBanner';
 import { FilterBar } from '../components/data-view/FilterBar';
 import { PageHeader } from '../components/data-view/PageHeader';
 import { PageTabs, type PageTab } from '../components/data-view/PageTabs';
+import { LeaveAttachmentPicker, LeaveAttachments } from '../components/LeaveAttachments';
 import { useAuth } from '../lib/auth';
 import { readFormDraft, useSessionFormDraft } from '../lib/form-drafts';
-import { useMyLeaves } from '../lib/leaves';
+import { useLeaveAttachments, useMyLeaves } from '../lib/leaves';
 import { formatMinutes } from '../lib/timesheets';
 import { confirmDiscardChanges, useUnsavedChanges } from '../lib/unsaved-changes';
 import { parseEnumValue, parseShortSearch, useUrlQueryState } from '../lib/url-query-state';
@@ -154,6 +165,123 @@ function dayPartLabel(dayPart: LeaveDayPart): string {
   return 'Full day';
 }
 
+/** India calendar date today (leave rules follow the calendar date in India). */
+function indiaCalendarToday(): string {
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+interface PolicyNote {
+  severity: 'info' | 'warning' | 'error';
+  text: string;
+}
+
+/**
+ * What the Leave Policy v3.0 rules HR has switched on mean for this request,
+ * mirroring the checks the server makes when it is submitted.
+ */
+export interface LeavePolicyPreview {
+  totalDays: number;
+  sandwichDays: number;
+  noticeShort: boolean;
+  certificateRequired: boolean;
+  blocked: boolean;
+  notes: PolicyNote[];
+}
+
+export function previewLeavePolicy(input: {
+  application: LeaveRulesDto['application'] | undefined;
+  leaveType: LeaveType;
+  casualKind: LeaveCasualKind;
+  startDate: string;
+  endDate: string;
+  dayPart: LeaveDayPart;
+  workingDays: number;
+  unforeseen: boolean;
+  holidays: ReadonlySet<string>;
+  today: string;
+}): LeavePolicyPreview {
+  const { application, leaveType, startDate, endDate, today } = input;
+  const notes: PolicyNote[] = [];
+  if (!application) {
+    return {
+      totalDays: input.workingDays,
+      sandwichDays: 0,
+      noticeShort: false,
+      certificateRequired: false,
+      blocked: false,
+      notes,
+    };
+  }
+  const sandwich =
+    application.sandwichUnplannedLeave &&
+    input.dayPart === 'full_day' &&
+    isUnplannedLeave(today, startDate)
+      ? sandwichedDates(startDate, endDate, input.holidays)
+      : [];
+  const totalDays = input.workingDays + sandwich.length;
+  if (sandwich.length > 0) {
+    notes.push({
+      severity: 'warning',
+      text: `This is unplanned leave, so ${sandwich.length} weekly off/holiday day${sandwich.length === 1 ? '' : 's'} inside the range ${sandwich.length === 1 ? 'is' : 'are'} counted as leave.`,
+    });
+  }
+  let blocked = false;
+  const noticeShort =
+    leaveType === 'earned' &&
+    application.earnedNoticeDays !== null &&
+    noticeDaysGiven(today, startDate) < application.earnedNoticeDays;
+  if (noticeShort) {
+    notes.push({
+      severity: input.unforeseen ? 'info' : 'error',
+      text: `Privilege leave must be applied at least ${application.earnedNoticeDays} days in advance. Mark it as unforeseen circumstances only if it could not be planned; your approver will see this.`,
+    });
+    if (!input.unforeseen) blocked = true;
+  }
+  if (leaveType === 'casual' && application.casualLateApplication && endDate < today) {
+    const { workingDays, payrollCutoffDay } = application.casualLateApplication;
+    const deadline = lateApplicationDeadline(
+      endDate,
+      workingDays,
+      payrollCutoffDay,
+      input.holidays,
+    );
+    if (today > deadline) {
+      blocked = true;
+      notes.push({
+        severity: 'error',
+        text: `Casual/Sick leave already taken had to be applied by ${deadline}. Contact HR to record it.`,
+      });
+    } else {
+      notes.push({ severity: 'info', text: `Leave already taken: apply by ${deadline}.` });
+    }
+  }
+  const certificateRequired =
+    leaveType === 'casual' &&
+    input.casualKind === 'sick' &&
+    application.sickCertificateAfterDays !== null &&
+    needsMedicalCertificate(totalDays, application.sickCertificateAfterDays);
+  if (certificateRequired) {
+    notes.push({
+      severity: 'warning',
+      text: `Sick leave of more than ${application.sickCertificateAfterDays} days needs a medical certificate from a registered medical practitioner. Attach it below or upload it later from the request.`,
+    });
+  }
+  if (leaveType === 'unpaid' && application.unpaidOnlyWhenExhausted) {
+    notes.push({
+      severity: 'info',
+      text: 'Unpaid leave can be applied only after your paid leave balances are used up.',
+    });
+  }
+  return {
+    totalDays,
+    sandwichDays: sandwich.length,
+    noticeShort,
+    certificateRequired,
+    blocked,
+    notes,
+  };
+}
+
 function parseLeaveTab(value: string): LeaveTab | null {
   return parseEnumValue(value, leaveTabs);
 }
@@ -219,11 +347,29 @@ export function LeavePage({ onOpenCatchUp }: { onOpenCatchUp?: () => void } = {}
   const [leaveType, setLeaveType] = useState<LeaveType>(recoveredDraft?.leaveType ?? 'casual');
   const [dayPart, setDayPart] = useState<LeaveDayPart>(recoveredDraft?.dayPart ?? 'full_day');
   const [reason, setReason] = useState(recoveredDraft?.reason ?? '');
+  const [casualKind, setCasualKind] = useState<LeaveCasualKind>('casual');
+  const [unforeseen, setUnforeseen] = useState(false);
+  const [attachFiles, setAttachFiles] = useState<File[]>([]);
+  const [attachError, setAttachError] = useState('');
+  const attachments = useLeaveAttachments();
   const holidayDates = useMemo(
     () => new Set(leaves.holidays.map((holiday) => holiday.date)),
     [leaves.holidays],
   );
-  const requestedDays = workingDayCount(startDate, endDate, dayPart, holidayDates);
+  const workingDays = workingDayCount(startDate, endDate, dayPart, holidayDates);
+  const policyPreview = previewLeavePolicy({
+    application: leaves.rules?.application,
+    leaveType,
+    casualKind,
+    startDate,
+    endDate,
+    dayPart,
+    workingDays,
+    unforeseen,
+    holidays: holidayDates,
+    today: indiaCalendarToday(),
+  });
+  const requestedDays = policyPreview.totalDays;
   const selectedBalance = leaves.balances.find((balance) => balance.leaveType === leaveType);
   const selectedRequest =
     leaves.requests.find((request) => request.id === selectedRequestId) ?? null;
@@ -249,6 +395,9 @@ export function LeavePage({ onOpenCatchUp }: { onOpenCatchUp?: () => void } = {}
     setLeaveType('casual');
     setDayPart('full_day');
     setReason('');
+    setCasualKind('casual');
+    setUnforeseen(false);
+    setAttachFiles([]);
     setCreateOpen(false);
   };
 
@@ -360,10 +509,35 @@ export function LeavePage({ onOpenCatchUp }: { onOpenCatchUp?: () => void } = {}
   const submitLeave = async () => {
     setWorkConflicts([]);
     try {
-      const result = await leaves.create({ leaveType, startDate, endDate, dayPart, reason });
+      const result = await leaves.create({
+        leaveType,
+        startDate,
+        endDate,
+        dayPart,
+        reason,
+        ...(leaveType === 'casual' ? { casualKind } : {}),
+        ...(leaveType === 'earned' && policyPreview.noticeShort ? { unforeseen } : {}),
+      });
       const requestYear = Number(startDate.slice(0, 4));
+      // Documents go up once the request exists; failures can be retried from the request.
+      const failed: string[] = [];
+      for (const file of attachFiles) {
+        try {
+          await attachments.upload(result.request.id, file);
+        } catch {
+          failed.push(file.name);
+        }
+      }
+      setAttachError(
+        failed.length
+          ? `Leave request submitted, but ${failed.join(', ')} could not be uploaded. Upload it again from the request.`
+          : '',
+      );
+      setAttachFiles([]);
       clearDraft();
       setReason('');
+      setCasualKind('casual');
+      setUnforeseen(false);
       setCreateOpen(false);
       setYear(requestYear);
       setTab('all');
@@ -535,6 +709,11 @@ export function LeavePage({ onOpenCatchUp }: { onOpenCatchUp?: () => void } = {}
         <Alert severity="warning">Your account cannot create leave requests.</Alert>
       )}
       {leaves.error && !createOpen && <Alert severity="error">{leaves.error.message}</Alert>}
+      {attachError && (
+        <Alert severity="warning" onClose={() => setAttachError('')}>
+          {attachError}
+        </Alert>
+      )}
 
       <CatchUpBanner onOpen={onOpenCatchUp} />
 
@@ -619,13 +798,20 @@ export function LeavePage({ onOpenCatchUp }: { onOpenCatchUp?: () => void } = {}
         dayPart={dayPart}
         reason={reason}
         requestedDays={requestedDays}
+        policyPreview={policyPreview}
+        casualKind={casualKind}
+        unforeseen={unforeseen}
+        onCasualKindChange={setCasualKind}
+        onUnforeseenChange={setUnforeseen}
+        attachFiles={attachFiles}
+        onAttachFilesChange={setAttachFiles}
         selectedBalance={selectedBalance}
         approvalRoute={leaves.approvalRoute}
         blocked={leaves.rules?.blocked ?? []}
         hasHoliday={leaves.holidays.some(
           (holiday) => holiday.date >= startDate && holiday.date <= endDate,
         )}
-        isUpdating={leaves.isUpdating}
+        isUpdating={leaves.isUpdating || attachments.isUpdating}
         error={createOpen ? leaves.error?.message : undefined}
         onLeaveTypeChange={setLeaveType}
         onStartDateChange={setStartDate}
@@ -712,6 +898,13 @@ interface CreateLeaveDialogProps {
   dayPart: LeaveDayPart;
   reason: string;
   requestedDays: number;
+  policyPreview: LeavePolicyPreview;
+  casualKind: LeaveCasualKind;
+  unforeseen: boolean;
+  onCasualKindChange: (value: LeaveCasualKind) => void;
+  onUnforeseenChange: (value: boolean) => void;
+  attachFiles: File[];
+  onAttachFilesChange: (files: File[]) => void;
   selectedBalance: ReturnType<typeof useMyLeaves>['balances'][number] | undefined;
   approvalRoute: ReturnType<typeof useMyLeaves>['approvalRoute'];
   blocked: LeaveRulesDto['blocked'];
@@ -735,6 +928,13 @@ function CreateLeaveDialog({
   dayPart,
   reason,
   requestedDays,
+  policyPreview,
+  casualKind,
+  unforeseen,
+  onCasualKindChange,
+  onUnforeseenChange,
+  attachFiles,
+  onAttachFilesChange,
   selectedBalance,
   approvalRoute,
   blocked,
@@ -787,6 +987,17 @@ function CreateLeaveDialog({
                 })}
               </Select>
             </FormControl>
+            {leaveType === 'casual' && (
+              <RadioGroup
+                row
+                aria-label="Casual or sick leave"
+                value={casualKind}
+                onChange={(event) => onCasualKindChange(event.target.value as LeaveCasualKind)}
+              >
+                <FormControlLabel value="casual" control={<Radio size="small" />} label="Casual" />
+                <FormControlLabel value="sick" control={<Radio size="small" />} label="Sick" />
+              </RadioGroup>
+            )}
             <Box
               sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}
             >
@@ -820,6 +1031,29 @@ function CreateLeaveDialog({
                 {startDate === endDate && <MenuItem value="second_half">Second half</MenuItem>}
               </Select>
             </FormControl>
+            {policyPreview.notes.map((note) => (
+              <Alert key={note.text} severity={note.severity}>
+                {note.text}
+              </Alert>
+            ))}
+            {policyPreview.noticeShort && (
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={unforeseen}
+                    onChange={(event) => onUnforeseenChange(event.target.checked)}
+                  />
+                }
+                label="Unforeseen circumstances: this leave could not be planned in advance"
+              />
+            )}
+            {leaveType === 'casual' && casualKind === 'sick' && (
+              <LeaveAttachmentPicker
+                files={attachFiles}
+                onChange={onAttachFilesChange}
+                required={policyPreview.certificateRequired}
+              />
+            )}
             <Alert severity={approvalRoute?.approver1DisplayName ? 'info' : 'warning'}>
               {approvalRoute?.approver1DisplayName ? (
                 <>
@@ -852,7 +1086,9 @@ function CreateLeaveDialog({
             >
               <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 1 }}>
                 <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
-                  Working-day duration
+                  {policyPreview.sandwichDays > 0
+                    ? `Duration (${requestedDays - policyPreview.sandwichDays} working + ${policyPreview.sandwichDays} sandwiched)`
+                    : 'Working-day duration'}
                 </Typography>
                 <Typography sx={{ fontSize: 12.5, fontWeight: 850 }}>
                   {requestedDays} day{requestedDays === 1 ? '' : 's'}
@@ -880,7 +1116,9 @@ function CreateLeaveDialog({
           <Button
             type="submit"
             variant="contained"
-            disabled={requestedDays <= 0 || reason.trim().length < 5 || isUpdating}
+            disabled={
+              requestedDays <= 0 || reason.trim().length < 5 || policyPreview.blocked || isUpdating
+            }
             startIcon={isUpdating ? <CircularProgress size={16} /> : <Send size={17} />}
           >
             Submit for approval
@@ -940,6 +1178,14 @@ function LeaveDetailsDrawer({
                 ],
                 ['Day portion', dayPartLabel(request.dayPart)],
                 ['Requested days', String(request.requestedDays)],
+                ...(request.casualKind
+                  ? [
+                      ['Casual or sick', request.casualKind === 'sick' ? 'Sick' : 'Casual'] as [
+                        string,
+                        string,
+                      ],
+                    ]
+                  : []),
                 ['Status', statusLabel(request.status)],
                 [
                   'Approval route',
@@ -951,7 +1197,9 @@ function LeaveDetailsDrawer({
                 ['Policy', request.approvalPolicyVersion],
               ]}
             />
+            <LeavePolicyFlags request={request} />
             <Detail label="Private reason" value={request.reason} />
+            <LeaveAttachments request={request} canManage />
             {request.decisions.length > 0 && (
               <Box sx={{ pt: 2, borderTop: '1px solid', borderColor: 'divider' }}>
                 <Typography sx={{ mb: 0.75, fontSize: 12.5, fontWeight: 800 }}>
@@ -1075,5 +1323,33 @@ function BalanceHistory({ entries }: { entries: LeaveLedgerEntryDto[] }) {
         ))}
       </Stack>
     </Box>
+  );
+}
+
+/** Leave Policy v3.0 marks on a request, for the employee and approvers. */
+export function LeavePolicyFlags({ request }: { request: LeaveRequestDto }) {
+  const flags: string[] = [];
+  if (request.unforeseen) flags.push('Unforeseen circumstances (short notice)');
+  if (request.medicalCertificateRequired) {
+    flags.push(
+      request.attachments.length > 0
+        ? 'Medical certificate uploaded'
+        : 'Medical certificate required (not uploaded yet)',
+    );
+  }
+  if (request.sandwichDates.length > 0) {
+    flags.push(
+      `Unplanned: ${request.sandwichDates.length} weekly off/holiday day${request.sandwichDates.length === 1 ? '' : 's'} counted`,
+    );
+  } else if (request.unplanned) {
+    flags.push('Unplanned (applied on or after the first day)');
+  }
+  if (flags.length === 0) return null;
+  return (
+    <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
+      {flags.map((flag) => (
+        <Chip key={flag} size="small" color="warning" variant="outlined" label={flag} />
+      ))}
+    </Stack>
   );
 }

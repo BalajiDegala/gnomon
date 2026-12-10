@@ -9,6 +9,7 @@ import {
 } from '@mui/material';
 import type { LucideIcon } from 'lucide-react';
 import { ArrowLeft, Clock3, Play, Square } from 'lucide-react';
+import { useEffect } from 'react';
 
 import { durationDigits, durationLabel, FlipClock } from '../components/FlipClock';
 import { CardHeading, Dot, Eyebrow, SoftCard, SoftRow } from '../components/soft';
@@ -25,7 +26,6 @@ import { AttendanceDetailsPage } from './AttendanceDetailsPage';
 import { AvailabilityPage } from './AvailabilityPage';
 import { CalendarPage } from './CalendarPage';
 import { LeavePage } from './LeavePage';
-import { LeavePolicyPage } from './LeavePolicyPage';
 import { PeoplePage } from './PeoplePage';
 import { RegularisationPage } from './RegularisationPage';
 import { ShowManagementPage } from './ShowManagementPage';
@@ -75,7 +75,7 @@ export function ModulePage({ view, onNavigate }: ModulePageProps) {
     return <AdministrationPage />;
   }
   if (view === 'people') return <PeoplePage />;
-  if (view === 'leave-policy') return <LeavePolicyPage />;
+  if (view === 'leave-policy') return <LeavePolicyRedirect />;
   return null;
 }
 
@@ -246,4 +246,15 @@ function EmptyPanel({
       </Box>
     </Box>
   );
+}
+
+/** Leave policy now lives in Administration; older links and bookmarks land there. */
+function LeavePolicyRedirect() {
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    query.set('section', 'leave-policy');
+    window.history.replaceState({ view: 'administration' }, '', `/administration?${query}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, []);
+  return null;
 }

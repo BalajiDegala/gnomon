@@ -1,4 +1,5 @@
 import type {
+  BulkEmployeeActionResult,
   CreateEmployeeRequest,
   EmployeeDirectoryItemDto,
   EmployeeStatus,
@@ -11,6 +12,7 @@ import {
   Avatar,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -42,10 +44,16 @@ import {
   Search,
   Trash2,
   UserRoundCog,
+  UserX,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
+import {
+  BulkPeopleActionDialog,
+  BulkPeopleResult,
+  type BulkPeopleAction,
+} from '../components/BulkPeopleActionDialog';
 import { ColumnPicker } from '../components/data-view/ColumnPicker';
 import { DataGrid, type DataGridColumn } from '../components/data-view/DataGrid';
 import { MultiSelectFilter } from '../components/data-view/MultiSelectFilter';
@@ -167,8 +175,7 @@ function formForEmployee(employee: EmployeeDirectoryItemDto): EmployeeFormState 
 
 function employeeDepartment(employee: EmployeeDirectoryItemDto): string | null {
   return (
-    employee.hrProfile?.departmentName ??
-    employee.biometricProfile?.departmentName ??
+    (employee.hrProfile?.departmentName || employee.biometricProfile?.departmentName) ??
     employee.attendanceIdentity?.departmentName ??
     null
   );
@@ -287,6 +294,13 @@ export function PeoplePage() {
     recoveredDraft ? { ...emptyForm, ...recoveredDraft.form } : emptyForm,
   );
   const [success, setSuccess] = useState('');
+  /** People ticked for a bulk delete / deactivate. */
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkAction, setBulkAction] = useState<{
+    action: BulkPeopleAction;
+    ids: string[];
+  } | null>(null);
+  const [bulkResult, setBulkResult] = useState<BulkEmployeeActionResult | null>(null);
   const formDirty = createOpen
     ? !formsMatch(form, emptyForm)
     : editing
@@ -644,6 +658,99 @@ export function PeoplePage() {
       !(groupBy === 'status' && id === 'status') &&
       !(groupBy === 'source' && id === 'source'),
   );
+  // Forget ticks for people who are no longer in the directory.
+  useEffect(() => {
+    const existing = new Set(directory.employees.map((employee) => employee.id));
+    setSelectedIds((current) => {
+      const next = new Set([...current].filter((id) => existing.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [directory.employees]);
+
+  const selectableRows = viewRows.filter((employee) => employee.id !== user?.employeeId);
+  const allShownSelected =
+    selectableRows.length > 0 && selectableRows.every((employee) => selectedIds.has(employee.id));
+  const someShownSelected = selectableRows.some((employee) => selectedIds.has(employee.id));
+  const toggleSelected = (employeeId: string) =>
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(employeeId)) next.delete(employeeId);
+      else next.add(employeeId);
+      return next;
+    });
+  const toggleAllShown = () =>
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const employee of selectableRows) {
+        if (allShownSelected) next.delete(employee.id);
+        else next.add(employee.id);
+      }
+      return next;
+    });
+  const employeesById = new Map(directory.employees.map((employee) => [employee.id, employee]));
+  const bulkPeople = (bulkAction?.ids ?? []).flatMap((id) => employeesById.get(id) ?? []);
+  const runBulk = async (input: { password: string; excludeFromDirectorySync: boolean }) => {
+    if (!bulkAction) return;
+    try {
+      const result = await directory.bulk({
+        action: bulkAction.action,
+        employeeIds: bulkAction.ids,
+        ...input,
+      });
+      setBulkResult(result);
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        for (const person of result.done) next.delete(person.id);
+        return next;
+      });
+      setBulkAction(null);
+    } catch {
+      // Shown in the dialog (e.g. wrong password); nothing was changed.
+    }
+  };
+  if (directory.canUpdate) {
+    const employeeColumn = allColumns.employee;
+    allColumns.employee = {
+      ...employeeColumn,
+      header: (
+        <Stack direction="row" sx={{ alignItems: 'center', gap: 0.5 }}>
+          <Tooltip
+            title={
+              allShownSelected
+                ? 'Clear the selection'
+                : `Select all ${selectableRows.length} shown (every page)`
+            }
+          >
+            <Checkbox
+              size="small"
+              checked={allShownSelected}
+              indeterminate={!allShownSelected && someShownSelected}
+              onClick={(event) => event.stopPropagation()}
+              onChange={toggleAllShown}
+              slotProps={{ input: { 'aria-label': 'Select all people shown' } }}
+              sx={{ p: 0.5 }}
+            />
+          </Tooltip>
+          {employeeColumn.label}
+        </Stack>
+      ),
+      render: (employee) => (
+        <Stack direction="row" sx={{ alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+          <Checkbox
+            size="small"
+            checked={selectedIds.has(employee.id)}
+            disabled={employee.id === user?.employeeId}
+            onClick={(event) => event.stopPropagation()}
+            onChange={() => toggleSelected(employee.id)}
+            slotProps={{ input: { 'aria-label': `Select ${employee.displayName}` } }}
+            sx={{ p: 0.5 }}
+          />
+          {employeeColumn.render(employee)}
+        </Stack>
+      ),
+    };
+  }
+
   const gridColumns: DataGridColumn<EmployeeDirectoryItemDto, PeopleColumnId>[] = [
     ...(orderedVisibleIds.length ? orderedVisibleIds : (['employee'] as const)).map(
       (id) => allColumns[id],
@@ -876,6 +983,67 @@ export function PeoplePage() {
         />
       </Stack>
 
+      {bulkResult && (
+        <BulkPeopleResult
+          result={bulkResult}
+          onClose={() => setBulkResult(null)}
+          onDeactivateRemaining={(ids) => {
+            directory.resetBulk();
+            setBulkAction({ action: 'deactivate', ids });
+          }}
+        />
+      )}
+      {directory.canUpdate && selectedIds.size > 0 && (
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          sx={{
+            gap: 1,
+            alignItems: { sm: 'center' },
+            p: 1.25,
+            borderRadius: '12px',
+            border: '1px solid var(--g-border)',
+            bgcolor: 'var(--g-accent-soft)',
+          }}
+        >
+          <Typography sx={{ fontSize: 13, fontWeight: 750 }}>
+            {selectedIds.size} selected
+          </Typography>
+          {!allShownSelected && selectableRows.length > 0 && (
+            <Button size="small" color="inherit" onClick={toggleAllShown}>
+              Select all {selectableRows.length} shown
+            </Button>
+          )}
+          <Button size="small" color="inherit" onClick={() => setSelectedIds(new Set())}>
+            Clear
+          </Button>
+          <Box sx={{ flex: 1 }} />
+          <Button
+            size="small"
+            variant="outlined"
+            color="warning"
+            startIcon={<UserX size={15} />}
+            onClick={() => {
+              directory.resetBulk();
+              setBulkAction({ action: 'deactivate', ids: [...selectedIds] });
+            }}
+          >
+            Set Inactive
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            color="error"
+            startIcon={<Trash2 size={15} />}
+            onClick={() => {
+              directory.resetBulk();
+              setBulkAction({ action: 'delete', ids: [...selectedIds] });
+            }}
+          >
+            Delete {selectedIds.size}
+          </Button>
+        </Stack>
+      )}
+
       {directory.isLoading ? (
         <Box sx={{ minHeight: 360, display: 'grid', placeItems: 'center' }}>
           <CircularProgress aria-label="Loading people" />
@@ -936,6 +1104,15 @@ export function PeoplePage() {
         onClose={closeEmployeeForm}
         onSubmit={submitEdit}
         onDelete={editing && editing.id !== user?.employeeId ? deleteEditing : undefined}
+      />
+      <BulkPeopleActionDialog
+        open={Boolean(bulkAction)}
+        action={bulkAction?.action ?? 'delete'}
+        people={bulkPeople}
+        busy={directory.isBulkUpdating}
+        error={directory.bulkError?.message}
+        onCancel={() => setBulkAction(null)}
+        onConfirm={(input) => void runBulk(input)}
       />
     </Stack>
   );

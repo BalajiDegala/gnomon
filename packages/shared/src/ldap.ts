@@ -91,8 +91,9 @@ export type TestLdapRequest = z.infer<typeof TestLdapRequestSchema>;
 export const defaultLdapSyncFilter = '(&(objectCategory=person)(objectClass=user)(mail=*))';
 
 /**
- * Accounts the sync ignores (never added, never disabled): a login name, or an
- * OU such as `OU=service-accounts` to skip everything inside it.
+ * Accounts the sync ignores (never added, never disabled): a login name, a
+ * login pattern with `*` (e.g. `temp*` or `*.test`), or an OU such as
+ * `OU=service-accounts` to skip everything inside it.
  */
 export const defaultLdapSyncExclusions = ['OU=service-accounts'];
 
@@ -102,15 +103,38 @@ export function isExcludedFromSync(
   excluded: readonly string[],
 ): boolean {
   const dn = account.dn.toLowerCase();
+  const username = account.username.toLowerCase();
   return excluded.some((rule) => {
     const value = rule.trim().toLowerCase();
     if (!value) return false;
-    if (value.startsWith('ou=') || value.startsWith('cn=')) {
+    if (isOuExclusion(value)) {
       return dn.includes(`,${value},`) || dn.endsWith(`,${value}`);
     }
-    return account.username.toLowerCase() === value;
+    if (value.includes('*')) {
+      const pattern = value
+        .split('*')
+        .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+        .join('.*');
+      return new RegExp(`^${pattern}$`).test(username);
+    }
+    return username === value;
   });
 }
+
+/** `OU=` / `CN=` rules exclude a whole part of the directory. */
+export function isOuExclusion(rule: string): boolean {
+  const value = rule.trim().toLowerCase();
+  return value.startsWith('ou=') || value.startsWith('cn=');
+}
+
+/** Rules that are one account's login name (not an OU and not a pattern). */
+export function isSingleAccountExclusion(rule: string): boolean {
+  return !isOuExclusion(rule) && !rule.includes('*');
+}
+
+/** Sync "skipped" reason for directory people not added because they have no Emp ID. */
+export const ldapSyncNoEmpIdReason =
+  'No Emp ID in the directory: not added (add them through the users CSV instead)';
 
 const SyncPersonSchema = z.object({ name: z.string(), username: z.string() });
 
@@ -156,7 +180,7 @@ export const UpdateLdapSyncRequestSchema = z.object({
     .min(3)
     .max(1_000)
     .refine((value) => value.startsWith('(') && value.endsWith(')'), 'Use an LDAP filter in ( )'),
-  excluded: z.array(z.string().trim().min(1).max(300)).max(500).default([]),
+  excluded: z.array(z.string().trim().min(1).max(300)).max(2_000).default([]),
 });
 export type UpdateLdapSyncRequest = z.infer<typeof UpdateLdapSyncRequestSchema>;
 

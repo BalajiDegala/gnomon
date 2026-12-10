@@ -20,6 +20,12 @@ export interface WorkSessionDocument {
   correctionRequestId: Types.ObjectId | null;
   /** When the employee confirmed an automatic 07:00 stop as their real exit time. */
   stopConfirmedAt?: Date | null;
+  /**
+   * Set on the next day's session when the employee confirmed they kept working
+   * through the 07:00 boundary: it is the earlier day's session, so the two days
+   * are known to be one continuous stretch of work.
+   */
+  continuedFromSessionId?: Types.ObjectId | null;
   /** Shift snapshot taken at start so later shift edits do not rewrite history. */
   shiftId: Types.ObjectId | null;
   shiftName: string | null;
@@ -57,6 +63,7 @@ const workSessionSchema = new Schema<WorkSessionDocument>(
     stopMetadata: { type: metadataSchema, default: null },
     stoppedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     stopConfirmedAt: { type: Date, default: null },
+    continuedFromSessionId: { type: Schema.Types.ObjectId, ref: 'WorkSession', default: null },
     correctionRequestId: {
       type: Schema.Types.ObjectId,
       ref: 'RegularisationRequest',

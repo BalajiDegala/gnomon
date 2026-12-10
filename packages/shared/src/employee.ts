@@ -160,3 +160,33 @@ export const UpdateEmployeeRequestSchema = z
     message: 'At least one employee field is required',
   });
 export type UpdateEmployeeRequest = z.infer<typeof UpdateEmployeeRequestSchema>;
+
+/** Delete or deactivate many people at once; the admin re-enters their password. */
+export const BulkEmployeeActionRequestSchema = z.object({
+  action: z.enum(['delete', 'deactivate']),
+  employeeIds: z
+    .array(z.string().regex(/^[a-f\d]{24}$/i))
+    .min(1)
+    .max(2_000),
+  /** Also add directory (LDAP) people to the sync's ignore list, so they are not re-added. */
+  excludeFromDirectorySync: z.boolean().default(true),
+  /** The signed-in administrator's own password. */
+  password: z.string().min(1).max(512),
+});
+export type BulkEmployeeActionRequest = z.input<typeof BulkEmployeeActionRequestSchema>;
+
+const BulkEmployeeRefSchema = z.object({
+  id: z.string(),
+  employeeCode: z.string(),
+  name: z.string(),
+});
+
+export const BulkEmployeeActionResultSchema = z.object({
+  action: z.enum(['delete', 'deactivate']),
+  done: z.array(BulkEmployeeRefSchema),
+  /** People left unchanged, with why (e.g. history to keep: set them Inactive instead). */
+  failed: z.array(BulkEmployeeRefSchema.extend({ reason: z.string(), canDeactivate: z.boolean() })),
+  /** Directory logins added to the sync's ignore list. */
+  syncExclusionsAdded: z.number().int().nonnegative(),
+});
+export type BulkEmployeeActionResult = z.infer<typeof BulkEmployeeActionResultSchema>;

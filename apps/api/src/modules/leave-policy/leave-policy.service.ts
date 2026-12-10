@@ -1,6 +1,10 @@
 import {
   BulkLeaveCreditRequestSchema,
+  creditUnderCap,
+  daysInMonth,
   defaultLeavePolicySettings,
+  proRataJoiningCredit,
+  withRuleDefaults,
   GrantCompOffRequestSchema,
   leaveTypeBlockReason,
   LeavePolicySettingsSchema,
@@ -98,6 +102,7 @@ export async function getLeavePolicy(): Promise<LeavePolicySettingsDto> {
     casualYearEnd: stored.casualYearEnd,
     earnedCarryForwardCap: stored.earnedCarryForwardCap ?? null,
     compOffExpiryDays: stored.compOffExpiryDays,
+    rules: withRuleDefaults(stored.rules),
   });
   return { ...settings, updatedAt: stored.updatedAt.toISOString() };
 }
@@ -329,15 +334,26 @@ function planMonthly(
   month: string,
   employees: EmployeeDocument[],
   policy: LeavePolicySettings,
+  /** Available days per `${employeeId}|${leaveType}`, for the privilege leave cap. */
+  available: Map<string, number> = new Map(),
 ): MonthlyPlan[] {
   const year = Number(month.slice(0, 4));
   const firstDay = `${month}-01`;
+  const lastDay = `${month}-${String(daysInMonth(month)).padStart(2, '0')}`;
+  const { rules } = policy;
   return employees.map((employee) => {
     // Joining after the 1st (or, without a joining date, being added to Gnomon
-    // after it) starts credits from the next month.
+    // after it) starts credits from the next month, unless the joining month
+    // is credited pro-rata.
     const joined =
       employee.joiningDate ?? (employee.createdAt ? indiaDate(employee.createdAt) : null);
-    if (joined && joined > firstDay) {
+    const proRata =
+      rules.proRataJoiningMonth &&
+      Boolean(employee.joiningDate) &&
+      joined !== null &&
+      joined > firstDay &&
+      joined <= lastDay;
+    if (joined && joined > firstDay && !proRata) {
       return {
         employee,
         entries: [],
@@ -347,12 +363,12 @@ function planMonthly(
     }
     const group = policy.employmentTypes[employmentOf(employee)];
     const entries: NewEntry[] = [];
-    let note: string | null = null;
-    for (const [leaveType, days] of [
+    let note: string | null = proRata ? `Pro-rata from joining on ${joined}` : null;
+    for (const [leaveType, monthlyDays] of [
       ['casual', group.monthlyCasualDays],
       ['earned', group.monthlyEarnedDays],
     ] as Array<[CreditedLeaveType, number]>) {
-      if (days <= 0) continue;
+      if (monthlyDays <= 0) continue;
       if (
         leaveType === 'earned' &&
         probationOf(employee) === 'on_probation' &&
@@ -361,13 +377,27 @@ function planMonthly(
         note = 'No privilege leave during probation';
         continue;
       }
+      let days = proRata ? (proRataJoiningCredit(monthlyDays, joined!, month) ?? 0) : monthlyDays;
+      if (leaveType === 'earned' && rules.earnedBalanceCap.enabled) {
+        const cap = rules.earnedBalanceCap.maxDays;
+        const capped = creditUnderCap(
+          days,
+          available.get(`${String(employee._id)}|earned`) ?? 0,
+          cap,
+        );
+        if (capped < days) note = `Privilege leave is at the ${cap}-day limit`;
+        days = capped;
+      }
+      if (days <= 0) continue;
       entries.push({
         employeeId: employee._id,
         leaveType,
         year,
         days,
         kind: 'monthly_credit',
-        reason: `Monthly credit for ${monthLabel(month)}`,
+        reason: proRata
+          ? `Pro-rata credit for ${monthLabel(month)} (joined ${joined})`
+          : `Monthly credit for ${monthLabel(month)}`,
         dedupeKey: `monthly:${String(employee._id)}:${leaveType}:${month}`,
       });
     }
@@ -401,7 +431,17 @@ export async function runMonthlyCredit(
   })
     .lean()
     .exec();
-  const plans = planMonthly(month, employees, policy);
+  const plans = planMonthly(
+    month,
+    employees,
+    policy,
+    policy.rules.earnedBalanceCap.enabled
+      ? await availableBalances(
+          employees.map((employee) => employee._id),
+          Number(month.slice(0, 4)),
+        )
+      : undefined,
+  );
   const names = new Map(
     plans.map((plan) => [String(plan.employee._id), displayName(plan.employee)]),
   );
@@ -514,7 +554,12 @@ export async function leavePolicyOverview(
     if (!expiringBy.has(id)) expiringBy.set(id, { days: grant.days, on: grant.expiresOn! });
   }
 
-  const plans = planMonthly(month, employees, policy);
+  const plans = planMonthly(
+    month,
+    employees,
+    policy,
+    policy.rules.earnedBalanceCap.enabled ? await availableBalances(ids, year) : undefined,
+  );
   const done = await existingKeys(
     plans.flatMap((plan) => plan.entries.map((entry) => entry.dedupeKey)),
   );
@@ -1197,9 +1242,24 @@ export async function leaveRulesFor(
 ): Promise<LeaveRulesDto> {
   const policy = await getLeavePolicy();
   const person = { employmentType: employmentOf(employee), probationStatus: probationOf(employee) };
+  const { rules } = policy;
   return {
     ...person,
     probationEndDate: employee.probationEndDate ?? null,
+    application: {
+      earnedNoticeDays: rules.earnedAdvanceNotice.enabled ? rules.earnedAdvanceNotice.days : null,
+      casualLateApplication: rules.casualLateApplication.enabled
+        ? {
+            workingDays: rules.casualLateApplication.workingDays,
+            payrollCutoffDay: rules.casualLateApplication.payrollCutoffDay,
+          }
+        : null,
+      sandwichUnplannedLeave: rules.sandwichUnplannedLeave,
+      sickCertificateAfterDays: rules.sickCertificate.enabled
+        ? rules.sickCertificate.afterDays
+        : null,
+      unpaidOnlyWhenExhausted: rules.unpaidOnlyWhenExhausted,
+    },
     blocked: (['casual', 'earned', 'comp_off', 'unpaid'] as const).flatMap((leaveType) => {
       const reason = leaveTypeBlockReason(leaveType, person, policy);
       return reason ? [{ leaveType, reason }] : [];

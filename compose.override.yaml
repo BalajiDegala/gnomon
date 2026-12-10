@@ -1,8 +1,14 @@
 # Local deployment: another service on this host already uses port 8080.
+# This host is a Kubernetes (Calico) node where the default Docker bridge has no
+# DNS/outbound access, so image builds use the host network to reach npm.
 services:
   api:
+    build:
+      network: host
     environment:
       WEB_ORIGIN: http://localhost:8081
   web:
+    build:
+      network: host
     ports: !override
       - '8081:8080'

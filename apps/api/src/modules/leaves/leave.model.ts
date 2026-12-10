@@ -1,4 +1,4 @@
-import type { LeaveDayPart, LeaveStatus, LeaveType } from '@gnomon/shared';
+import type { LeaveCasualKind, LeaveDayPart, LeaveStatus, LeaveType } from '@gnomon/shared';
 import { model, Schema, Types, type HydratedDocument } from 'mongoose';
 
 export interface LeaveDecisionDocument {
@@ -10,6 +10,14 @@ export interface LeaveDecisionDocument {
   actorRole: 'reporting_manager' | 'department_approver' | 'system_admin';
   comment: string;
   decidedAt: Date;
+}
+
+export interface LeaveAttachmentSummaryDocument {
+  attachmentId: Types.ObjectId;
+  fileName: string;
+  contentType: 'application/pdf' | 'image/jpeg' | 'image/png';
+  size: number;
+  uploadedAt: Date;
 }
 
 export interface LeaveRequestDocument {
@@ -24,6 +32,13 @@ export interface LeaveRequestDocument {
   workingDates: string[];
   reservedDates: string[];
   reservationActive: boolean;
+  /** Unplanned leave: weekly offs / holidays inside the range counted as leave. */
+  sandwichDates: string[];
+  casualKind: LeaveCasualKind | null;
+  unplanned: boolean;
+  unforeseen: boolean;
+  medicalCertificateRequired: boolean;
+  attachments: LeaveAttachmentSummaryDocument[];
   reason: string;
   status: LeaveStatus;
   approvalSteps: 1 | 2;
@@ -77,10 +92,34 @@ const leaveRequestSchema = new Schema<LeaveRequestDocument>(
       enum: ['full_day', 'first_half', 'second_half'],
       required: true,
     },
-    requestedDays: { type: Number, required: true, min: 0.5, max: 45 },
+    requestedDays: { type: Number, required: true, min: 0.5, max: 60 },
     workingDates: [{ type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ }],
     reservedDates: [{ type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ }],
     reservationActive: { type: Boolean, required: true, default: true },
+    sandwichDates: [{ type: String, match: /^\d{4}-\d{2}-\d{2}$/ }],
+    casualKind: { type: String, enum: ['casual', 'sick', null], default: null },
+    unplanned: { type: Boolean, default: false },
+    unforeseen: { type: Boolean, default: false },
+    medicalCertificateRequired: { type: Boolean, default: false },
+    attachments: {
+      type: [
+        new Schema<LeaveAttachmentSummaryDocument>(
+          {
+            attachmentId: { type: Schema.Types.ObjectId, ref: 'LeaveAttachment', required: true },
+            fileName: { type: String, required: true },
+            contentType: {
+              type: String,
+              enum: ['application/pdf', 'image/jpeg', 'image/png'],
+              required: true,
+            },
+            size: { type: Number, required: true },
+            uploadedAt: { type: Date, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     reason: { type: String, required: true, trim: true, minlength: 5, maxlength: 1_000 },
     status: {
       type: String,

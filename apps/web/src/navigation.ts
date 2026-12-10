@@ -13,7 +13,6 @@ import {
   Gauge,
   LayoutDashboard,
   LifeBuoy,
-  Scale,
   Settings2,
   UsersRound,
 } from 'lucide-react';
@@ -174,12 +173,6 @@ const administrationNavigation: NavigationItem[] = [
     label: 'People',
     icon: UsersRound,
     requiredPermissions: ['employee:read', 'employee:update'],
-  },
-  {
-    id: 'leave-policy',
-    label: 'Leave policy',
-    icon: Scale,
-    requiredPermissions: ['policy:manage'],
   },
   {
     id: 'administration',

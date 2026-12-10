@@ -5,7 +5,7 @@ import type {
 } from '@gnomon/shared';
 import {
   Alert,
-  Link,
+  Autocomplete,
   Box,
   Button,
   Card,
@@ -26,13 +26,6 @@ import { Save, UploadCloud, UsersRound } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import { useApprovalPreferences } from '../lib/approval-preferences';
-import { ShiftAdministrationSection } from './ShiftAdministrationSection';
-import { LdapSettingsSection } from './LdapSettingsSection';
-import { LdapSyncSection } from './LdapSyncSection';
-import { LeaveBalanceImportSection } from './LeaveBalanceImportSection';
-import { TimecardDataImportSection } from './TimecardDataImportSection';
-import { SmtpSettingsSection } from './SmtpSettingsSection';
-import { TipsSettingsSection } from './TipsSettingsSection';
 
 interface PolicyForm {
   approvalSteps: 1 | 2;
@@ -61,7 +54,11 @@ function parseEmails(value: string): string[] {
   ];
 }
 
-export function SitePreferencesPage() {
+/**
+ * Department approval routes (`departments`) and the users.csv directory import
+ * (`users`). Each is its own page under Administration.
+ */
+export function SitePreferencesPage({ part }: { part: 'departments' | 'users' }) {
   const preferences = useApprovalPreferences();
   const [file, setFile] = useState<File | null>(null);
   const [approvalFile, setApprovalFile] = useState<File | null>(null);
@@ -136,15 +133,6 @@ export function SitePreferencesPage() {
 
   return (
     <Stack spacing={2.5}>
-      <Box>
-        <Typography sx={{ fontSize: 18, fontWeight: 850 }}>Site preferences</Typography>
-        <Typography sx={{ mt: 0.4, color: 'text.secondary', fontSize: 12.5 }}>
-          Manage work shifts, outgoing email and directory sign-in, keep people in sync with the
-          directory, import leave balances and choose one or two leave approval stages for every
-          department.
-        </Typography>
-      </Box>
-
       {preferences.error && (
         <Alert severity="error">
           {preferences.error instanceof Error ? preferences.error.message : 'The request failed.'}
@@ -156,32 +144,7 @@ export function SitePreferencesPage() {
         </Alert>
       )}
 
-      <ShiftAdministrationSection onSaved={setSuccess} />
-
-      <SmtpSettingsSection onSaved={setSuccess} />
-
-      <LdapSettingsSection onSaved={setSuccess} />
-
-      <LdapSyncSection onSaved={setSuccess} />
-
-      <Alert severity="info">
-        Leave policy, monthly credits, comp off and probation now have their own page:{' '}
-        <Link
-          href="/leave-policy"
-          onClick={(event) => {
-            event.preventDefault();
-            window.history.pushState({ view: 'leave-policy' }, '', '/leave-policy');
-            window.dispatchEvent(new PopStateEvent('popstate'));
-          }}
-        >
-          Leave policy
-        </Link>{' '}
-        in the sidebar.
-      </Alert>
-
-      <TipsSettingsSection onSaved={setSuccess} />
-
-      {preferences.canImport && (
+      {part === 'users' && preferences.canImport && (
         <Card sx={{ boxShadow: 'none' }}>
           <CardContent sx={{ p: { xs: 2.5, md: 3 } }}>
             <Stack
@@ -239,11 +202,7 @@ export function SitePreferencesPage() {
         </Card>
       )}
 
-      <LeaveBalanceImportSection onSaved={setSuccess} />
-
-      <TimecardDataImportSection onSaved={setSuccess} />
-
-      {preferences.canImport && (
+      {part === 'departments' && preferences.canImport && (
         <Card sx={{ boxShadow: 'none' }}>
           <CardContent sx={{ p: { xs: 2.5, md: 3 } }}>
             <Stack
@@ -307,160 +266,204 @@ export function SitePreferencesPage() {
         </Card>
       )}
 
-      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
-        <Box>
-          <Typography sx={{ fontSize: 15, fontWeight: 800 }}>Department approvals</Typography>
-          <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
-            Select one or two stages per department. If stage 2 has several people, any one person
-            in that pool can complete the second approval.
-          </Typography>
-        </Box>
-        <Chip
-          size="small"
-          label={`${preferences.preferences?.policies.length ?? 0} departments`}
-          variant="outlined"
-        />
-      </Stack>
+      {part === 'departments' && (
+        <>
+          <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <Box>
+              <Typography sx={{ fontSize: 15, fontWeight: 800 }}>Department approvals</Typography>
+              <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
+                Select one or two stages per department. If stage 2 has several people, any one
+                person in that pool can complete the second approval.
+              </Typography>
+            </Box>
+            <Chip
+              size="small"
+              label={`${preferences.preferences?.policies.length ?? 0} departments`}
+              variant="outlined"
+            />
+          </Stack>
 
-      {preferences.isLoading ? (
-        <Box sx={{ py: 8, display: 'grid', placeItems: 'center' }}>
-          <CircularProgress size={24} />
-        </Box>
-      ) : (
-        <Box
-          sx={{
-            display: 'grid',
-            gridTemplateColumns: { xs: '1fr', xl: 'repeat(2, minmax(0, 1fr))' },
-            gap: 2,
-          }}
-        >
-          {(preferences.preferences?.policies ?? []).map((policy) => {
-            const form = forms[policy.id] ?? formFromPolicy(policy);
-            const unresolved = !policy.approver1;
-            const sameApprover =
-              form.approvalSteps === 2 &&
-              Boolean(form.approver1EmployeeId) &&
-              form.approver2EmployeeIds.includes(form.approver1EmployeeId);
-            const canSave =
-              Boolean(form.approver1EmployeeId) &&
-              (form.approvalSteps === 1 || form.approver2EmployeeIds.length > 0) &&
-              !sameApprover;
-            const routeApproverIds = [
-              form.approver1EmployeeId,
-              ...(form.approvalSteps === 2 ? form.approver2EmployeeIds : []),
-            ].filter(Boolean);
-            const approversWithoutAccess = employeeOptions.filter(
-              (employee) => routeApproverIds.includes(employee.id) && !employee.canApproveLeave,
-            );
-            const updateForm = (change: Partial<PolicyForm>) =>
-              setForms((current) => ({
-                ...current,
-                [policy.id]: { ...form, ...change },
-              }));
-            return (
-              <Card key={policy.id} sx={{ boxShadow: 'none' }}>
-                <CardContent sx={{ p: 2.5 }}>
-                  <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}>
-                    <Box>
-                      <Typography sx={{ fontSize: 14, fontWeight: 850 }}>
-                        {policy.departmentName}
-                      </Typography>
-                      <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
-                        {policy.employeeCount} employees · imported approver:{' '}
-                        {policy.importedApprover1Name ?? 'none'}
-                      </Typography>
-                    </Box>
-                    <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
-                      {unresolved && <Chip size="small" color="warning" label="Needs approver" />}
-                      {approversWithoutAccess.length > 0 && (
-                        <Chip size="small" color="warning" label="Approval access needed" />
-                      )}
-                    </Stack>
-                  </Stack>
-                  <Box
-                    sx={{
-                      display: 'grid',
-                      gridTemplateColumns: { xs: '1fr', sm: '140px minmax(0, 1fr)' },
-                      gap: 1.5,
-                      mt: 2,
-                    }}
-                  >
-                    <FormControl size="small">
-                      <InputLabel id={`${policy.id}-steps`}>Approval stages</InputLabel>
-                      <Select
-                        labelId={`${policy.id}-steps`}
-                        label="Approval stages"
-                        value={form.approvalSteps}
-                        onChange={(event) =>
-                          updateForm({ approvalSteps: Number(event.target.value) as 1 | 2 })
-                        }
+          {preferences.isLoading ? (
+            <Box sx={{ py: 8, display: 'grid', placeItems: 'center' }}>
+              <CircularProgress size={24} />
+            </Box>
+          ) : (
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: '1fr', xl: 'repeat(2, minmax(0, 1fr))' },
+                gap: 2,
+              }}
+            >
+              {(preferences.preferences?.policies ?? []).map((policy) => {
+                const form = forms[policy.id] ?? formFromPolicy(policy);
+                const unresolved = !policy.approver1;
+                const sameApprover =
+                  form.approvalSteps === 2 &&
+                  Boolean(form.approver1EmployeeId) &&
+                  form.approver2EmployeeIds.includes(form.approver1EmployeeId);
+                const canSave =
+                  Boolean(form.approver1EmployeeId) &&
+                  (form.approvalSteps === 1 || form.approver2EmployeeIds.length > 0) &&
+                  !sameApprover;
+                const routeApproverIds = [
+                  form.approver1EmployeeId,
+                  ...(form.approvalSteps === 2 ? form.approver2EmployeeIds : []),
+                ].filter(Boolean);
+                const approversWithoutAccess = employeeOptions.filter(
+                  (employee) => routeApproverIds.includes(employee.id) && !employee.canApproveLeave,
+                );
+                const updateForm = (change: Partial<PolicyForm>) =>
+                  setForms((current) => ({
+                    ...current,
+                    [policy.id]: { ...form, ...change },
+                  }));
+                return (
+                  <Card key={policy.id} sx={{ boxShadow: 'none' }}>
+                    <CardContent sx={{ p: 2.5 }}>
+                      <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}>
+                        <Box>
+                          <Typography sx={{ fontSize: 14, fontWeight: 850 }}>
+                            {policy.departmentName}
+                          </Typography>
+                          <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
+                            {policy.employeeCount} employees · imported approver:{' '}
+                            {policy.importedApprover1Name ?? 'none'}
+                          </Typography>
+                        </Box>
+                        <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
+                          {unresolved && (
+                            <Chip size="small" color="warning" label="Needs approver" />
+                          )}
+                          {approversWithoutAccess.length > 0 && (
+                            <Chip size="small" color="warning" label="Approval access needed" />
+                          )}
+                        </Stack>
+                      </Stack>
+                      <Box
+                        sx={{
+                          display: 'grid',
+                          gridTemplateColumns: { xs: '1fr', sm: '140px minmax(0, 1fr)' },
+                          gap: 1.5,
+                          mt: 2,
+                        }}
                       >
-                        <MenuItem value={1}>1 approval</MenuItem>
-                        <MenuItem value={2}>2 approvals</MenuItem>
-                      </Select>
-                    </FormControl>
-                    <ApproverSelect
-                      label="Approver 1"
-                      value={form.approver1EmployeeId}
-                      options={orderedOptions(policy.departmentName)}
-                      onChange={(value) => updateForm({ approver1EmployeeId: value })}
-                    />
-                    {form.approvalSteps === 2 && (
-                      <Box sx={{ gridColumn: { sm: '2' } }}>
-                        <ApproverMultiSelect
-                          label="Approver 2 pool"
-                          values={form.approver2EmployeeIds}
+                        <FormControl size="small">
+                          <InputLabel id={`${policy.id}-steps`}>Approval stages</InputLabel>
+                          <Select
+                            labelId={`${policy.id}-steps`}
+                            label="Approval stages"
+                            value={form.approvalSteps}
+                            onChange={(event) =>
+                              updateForm({ approvalSteps: Number(event.target.value) as 1 | 2 })
+                            }
+                          >
+                            <MenuItem value={1}>1 approval</MenuItem>
+                            <MenuItem value={2}>2 approvals</MenuItem>
+                          </Select>
+                        </FormControl>
+                        <ApproverSelect
+                          label="Approver 1"
+                          value={form.approver1EmployeeId}
                           options={orderedOptions(policy.departmentName)}
-                          onChange={(values) => updateForm({ approver2EmployeeIds: values })}
+                          onChange={(value) => updateForm({ approver1EmployeeId: value })}
+                        />
+                        {form.approvalSteps === 2 && (
+                          <Box sx={{ gridColumn: { sm: '2' } }}>
+                            <ApproverMultiSelect
+                              label="Approver 2 pool"
+                              values={form.approver2EmployeeIds}
+                              options={orderedOptions(policy.departmentName)}
+                              onChange={(values) => updateForm({ approver2EmployeeIds: values })}
+                            />
+                          </Box>
+                        )}
+                        <TextField
+                          size="small"
+                          label="Additional email recipients (optional)"
+                          placeholder="e.g. hr@company.com, lead@company.com"
+                          value={form.emailTriggers}
+                          onChange={(event) => updateForm({ emailTriggers: event.target.value })}
+                          helperText="The employee, Approver 1, Approver 2 and the employee's reporting manager are emailed automatically. Add anyone else who should be copied, separated by commas."
+                          sx={{ gridColumn: { sm: '1 / -1' } }}
                         />
                       </Box>
-                    )}
-                    <TextField
-                      size="small"
-                      label="Email Triggers (comma separated)"
-                      value={form.emailTriggers}
-                      onChange={(event) => updateForm({ emailTriggers: event.target.value })}
-                      sx={{ gridColumn: { sm: '1 / -1' } }}
-                    />
-                  </Box>
-                  {sameApprover && (
-                    <Typography sx={{ mt: 1, color: 'error.main', fontSize: 11 }}>
-                      Approver 1 cannot also be in the Approver 2 pool.
-                    </Typography>
-                  )}
-                  {approversWithoutAccess.length > 0 && (
-                    <Typography sx={{ mt: 1, color: 'warning.dark', fontSize: 11 }}>
-                      Provision an active account and leave-approval role in Access & Roles for:{' '}
-                      {approversWithoutAccess.map((employee) => employee.displayName).join(', ')}.
-                    </Typography>
-                  )}
-                  <Stack direction="row" sx={{ justifyContent: 'flex-end', mt: 1.5 }}>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      disabled={!canSave || preferences.isSaving}
-                      startIcon={
-                        preferences.savingPolicyId === policy.id ? (
-                          <CircularProgress size={14} color="inherit" />
-                        ) : (
-                          <Save size={15} />
-                        )
-                      }
-                      onClick={() => void savePolicy(policy)}
-                    >
-                      Save route
-                    </Button>
-                  </Stack>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </Box>
+                      {sameApprover && (
+                        <Typography sx={{ mt: 1, color: 'error.main', fontSize: 11 }}>
+                          Approver 1 cannot also be in the Approver 2 pool.
+                        </Typography>
+                      )}
+                      {approversWithoutAccess.length > 0 && (
+                        <Typography sx={{ mt: 1, color: 'warning.dark', fontSize: 11 }}>
+                          Provision an active account and leave-approval role in Access & Roles for:{' '}
+                          {approversWithoutAccess
+                            .map((employee) => employee.displayName)
+                            .join(', ')}
+                          .
+                        </Typography>
+                      )}
+                      <Stack direction="row" sx={{ justifyContent: 'flex-end', mt: 1.5 }}>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          disabled={!canSave || preferences.isSaving}
+                          startIcon={
+                            preferences.savingPolicyId === policy.id ? (
+                              <CircularProgress size={14} color="inherit" />
+                            ) : (
+                              <Save size={15} />
+                            )
+                          }
+                          onClick={() => void savePolicy(policy)}
+                        >
+                          Save route
+                        </Button>
+                      </Stack>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </Box>
+          )}
+        </>
       )}
     </Stack>
   );
 }
 
+function approverLabel(employee: ApprovalEmployeeOption): string {
+  return `${employee.displayName} · ${employee.employeeCode}`;
+}
+
+/** Matches name, employee code or department, ignoring case. */
+function filterApprovers(
+  options: ApprovalEmployeeOption[],
+  { inputValue }: { inputValue: string },
+): ApprovalEmployeeOption[] {
+  const terms = inputValue.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return options;
+  return options.filter((employee) => {
+    const text =
+      `${employee.displayName} ${employee.employeeCode} ${employee.departmentName ?? ''}`.toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+}
+
+function ApproverOption({ employee }: { employee: ApprovalEmployeeOption }) {
+  return (
+    <ListItemText
+      primary={approverLabel(employee)}
+      secondary={
+        employee.canApproveLeave
+          ? (employee.departmentName ?? undefined)
+          : `${employee.departmentName ?? 'No department'} · approval access not configured`
+      }
+      slotProps={{ primary: { sx: { fontSize: 13 } }, secondary: { sx: { fontSize: 11 } } }}
+    />
+  );
+}
+
+/** Several approvers, found by typing a name, employee code or department. */
 function ApproverMultiSelect({
   label,
   values,
@@ -473,44 +476,36 @@ function ApproverMultiSelect({
   onChange: (values: string[]) => void;
 }) {
   const byId = new Map(options.map((employee) => [employee.id, employee]));
-  const id = `${label.toLowerCase().replaceAll(' ', '-')}-select`;
+  const selected = values.flatMap((id) => byId.get(id) ?? []);
   return (
-    <FormControl fullWidth size="small">
-      <InputLabel id={id}>{label}</InputLabel>
-      <Select
-        multiple
-        labelId={id}
-        label={label}
-        value={values}
-        onChange={(event) =>
-          onChange(
-            typeof event.target.value === 'string'
-              ? event.target.value.split(',')
-              : event.target.value,
-          )
-        }
-        renderValue={(selected) =>
-          selected.map((employeeId) => byId.get(employeeId)?.displayName ?? employeeId).join(', ')
-        }
-      >
-        {options.map((employee) => (
-          <MenuItem key={employee.id} value={employee.id}>
-            <Checkbox checked={values.includes(employee.id)} />
-            <ListItemText
-              primary={`${employee.displayName} · ${employee.employeeCode}`}
-              secondary={
-                employee.canApproveLeave
-                  ? (employee.departmentName ?? undefined)
-                  : `${employee.departmentName ?? 'No department'} · approval access not configured`
-              }
-            />
-          </MenuItem>
-        ))}
-      </Select>
-    </FormControl>
+    <Autocomplete
+      multiple
+      size="small"
+      disableCloseOnSelect
+      options={options}
+      value={selected}
+      filterOptions={filterApprovers}
+      getOptionLabel={approverLabel}
+      isOptionEqualToValue={(option, value) => option.id === value.id}
+      onChange={(_event, next) => onChange(next.map((employee) => employee.id))}
+      renderOption={(props, employee, { selected: isSelected }) => {
+        const { key, ...optionProps } = props as typeof props & { key: string };
+        return (
+          <li key={key} {...optionProps}>
+            <Checkbox size="small" checked={isSelected} sx={{ mr: 1 }} />
+            <ApproverOption employee={employee} />
+          </li>
+        );
+      }}
+      renderInput={(params) => (
+        <TextField {...params} label={label} placeholder="Search name, code or department" />
+      )}
+      noOptionsText="No one matches"
+    />
   );
 }
 
+/** One approver, found by typing a name, employee code or department. */
 function ApproverSelect({
   label,
   value,
@@ -522,24 +517,28 @@ function ApproverSelect({
   options: ApprovalEmployeeOption[];
   onChange: (value: string) => void;
 }) {
-  const id = `${label.toLowerCase().replaceAll(' ', '-')}-${value || 'empty'}`;
+  const selected = options.find((employee) => employee.id === value) ?? null;
   return (
-    <FormControl fullWidth size="small">
-      <InputLabel id={id}>{label}</InputLabel>
-      <Select
-        labelId={id}
-        label={label}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <MenuItem value="">Select a person</MenuItem>
-        {options.map((employee) => (
-          <MenuItem key={employee.id} value={employee.id}>
-            {employee.displayName} · {employee.employeeCode}
-            {!employee.canApproveLeave ? ' · access needed' : ''}
-          </MenuItem>
-        ))}
-      </Select>
-    </FormControl>
+    <Autocomplete
+      size="small"
+      options={options}
+      value={selected}
+      filterOptions={filterApprovers}
+      getOptionLabel={approverLabel}
+      isOptionEqualToValue={(option, current) => option.id === current.id}
+      onChange={(_event, next) => onChange(next?.id ?? '')}
+      renderOption={(props, employee) => {
+        const { key, ...optionProps } = props as typeof props & { key: string };
+        return (
+          <li key={key} {...optionProps}>
+            <ApproverOption employee={employee} />
+          </li>
+        );
+      }}
+      renderInput={(params) => (
+        <TextField {...params} label={label} placeholder="Search name, code or department" />
+      )}
+      noOptionsText="No one matches"
+    />
   );
 }

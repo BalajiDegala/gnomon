@@ -50,7 +50,7 @@ const employee: HelpGuide = {
       body: [
         'A timecard still running at **07:00 the next morning** is stopped automatically at 07:00. That day then appears in **Catch-up** under **Timecard stopped automatically**:',
         [
-          '**It’s correct – save** keeps the 07:00 exit straight away (for example, if you really worked overnight).',
+          '**It’s correct – I kept working** means you worked on through 07:00: the day ends at 07:00 and your timecard carries on from **07:00 the next day** until you press Stop. If you had already pressed Start that day, that session is moved back to 07:00 so no time is lost. If that next day is already over, it is recorded up to the following 07:00 and Catch-up asks about it again.',
           '**Change exit time** lets you enter the real time you left (it starts at your shift end) and a reason. It is sent for approval as a regularisation.',
         ],
         'Until you answer, the day counts as incomplete.',
@@ -218,11 +218,11 @@ const admin: HelpGuide = {
       id: 'directory-sync',
       title: 'Daily directory (AD) sync',
       body: [
-        'In **Site preferences → Daily directory sync**, turn on the nightly sync. Every night at 02:00 everyone enabled in AD gets a Gnomon login; accounts disabled or removed in AD are disabled here (and re-enabled if they return).',
+        'In **Administration → Directory (Active Directory)**, turn on the nightly sync. Every night at 02:00 people already in Gnomon get an AD login with the Employee role (their details are not changed); someone new is added only when AD has an Emp ID for them (set the **Employee ID** attribute, e.g. physicalDeliveryOfficeName). Accounts disabled or removed in AD are disabled here (and re-enabled if they return).',
         [
           'Always press **Preview changes** first. Exclude service, test or shared accounts with **Exclude**, or list them under **Accounts to ignore** (a login name or a whole OU).',
           'If a run would disable more than 10% of accounts at once, nobody is disabled and admins are notified — check the base DN and filter.',
-          'AD has no employee IDs or departments, so people added by the sync get an AD-… code: set their department, employment type and joining date in **People**.',
+          'AD has no departments, so set the department, employment type and joining date of people added by the sync in **People** (or through the users CSV).',
         ],
       ],
     },
@@ -230,7 +230,7 @@ const admin: HelpGuide = {
       id: 'leave-policy-admin',
       title: 'Leave policy, monthly credits and comp off',
       body: [
-        'The **Leave policy** page (HR & Admin) has three tabs. **Policy settings** sets, for permanent and contract employees, the monthly Casual/Sick and Privilege credit and which leave types they may apply for, plus probation rules, the year-end rules and comp-off expiry.',
+        '**Administration → Leave policy & credits** has three tabs. **Policy settings** sets, for permanent and contract employees, the monthly Casual/Sick and Privilege credit and which leave types they may apply for, plus probation rules, the year-end rules and comp-off expiry.',
         [
           'Turn on **Credit leave automatically every month** and choose the first month — after the month already included in the last HRMS import, so nothing is credited twice.',
           '**People & credits** lists everyone with type, probation, balances and what this month will credit. Filter, group, sort and pick columns; tick people (or select all) to credit the month, add leave, grant comp off or change employment and probation. Click a person to see their balance history.',
@@ -246,7 +246,7 @@ const admin: HelpGuide = {
       id: 'directory',
       title: 'Employee directory and approval routes',
       body: [
-        'In **Administration → Site preferences**, import the user directory CSV first, review it, then import department approvals if routes changed. Resolve missing or ambiguous approver names before you finish.',
+        'Import the user directory in **Administration → Users CSV import** first and review it, then check **Departments & approvers** (where approvals.csv can also be imported). Resolve missing or ambiguous approver names before you finish.',
       ],
     },
     {
@@ -266,19 +266,20 @@ const admin: HelpGuide = {
       id: 'leave-policy',
       title: 'Leave balances and holidays',
       body: [
-        '**Administration → Leave & holidays** holds leave balances and the company holiday calendar. Review both before each new year. A holiday change can be blocked when it would change an existing leave request — resolve that request first.',
-        'Leave balance and timecard data imports are under **Site preferences**.',
+        '**Administration → Holidays & balances** holds one person’s leave balances and the company holiday calendar. Review both before each new year. A holiday change can be blocked when it would change an existing leave request — resolve that request first.',
+        'Leave balance imports are under **Leave balances import**; timecard data imports under **Attendance imports**.',
       ],
     },
     {
       id: 'site-preferences',
-      title: 'Site preferences',
+      title: 'Other settings',
       body: [
         [
-          '**Shifts** — shift times and the default shift. Shift end is used as the suggested exit after an automatic 07:00 stop.',
-          '**Email (SMTP)** — outgoing mail settings; send a test email to check them.',
-          '**LDAP / Active Directory** — server (use ldaps:// on port 636), base DN, service account and search filter. Use **Test** before saving.',
-          '**Tips** — the hints shown to employees.',
+          '**Organisation → Shifts** — shift times and the default shift. Shift end is used as the suggested exit after an automatic 07:00 stop.',
+          '**Communication → Email (SMTP)** — outgoing mail settings; send a test email to check them.',
+          '**People & access → Directory** — server (use ldaps:// on port 636), base DN, service account and search filter. Use **Test** before saving.',
+          '**Communication → Tips** — the hints shown to employees.',
+          '**System → Settings export / import** — save these settings to a JSON file or load them from one.',
         ],
       ],
     },
