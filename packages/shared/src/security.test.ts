@@ -30,10 +30,18 @@ describe('security administration contracts', () => {
     ).toBe(true);
     expect(
       AssignSecurityRoleRequestSchema.safeParse({
-        roleCode: 'UNKNOWN',
+        roleCode: 'not a role',
         scopeType: 'show',
         scopeIds: [],
       }).success,
     ).toBe(false);
+    // Custom roles: any upper-case code is accepted; the API checks the role exists.
+    expect(
+      AssignSecurityRoleRequestSchema.safeParse({
+        roleCode: 'LEAD_COMPOSITOR',
+        scopeType: 'company',
+        scopeIds: [],
+      }).success,
+    ).toBe(true);
   });
 });

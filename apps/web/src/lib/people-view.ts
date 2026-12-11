@@ -16,7 +16,9 @@ export const peopleColumnIds = [
   'designation',
   'department',
   'approver',
+  'approver2',
   'location',
+  'attendance',
   'card',
   'source',
   'status',
@@ -31,8 +33,10 @@ export const peopleColumnLabels: Record<PeopleColumnId, string> = {
   email: 'Mail ID',
   designation: 'Designation',
   department: 'Dept',
-  approver: 'Leave approver',
+  approver: 'Approver 1',
+  approver2: 'Approver 2',
   location: 'Location',
+  attendance: 'Attendance (LOP)',
   card: 'Access card',
   source: 'Profile source',
   status: 'Status',
@@ -47,6 +51,8 @@ export const defaultVisiblePeopleColumns: readonly PeopleColumnId[] = [
   'designation',
   'department',
   'approver',
+  'approver2',
+  'attendance',
   'status',
 ];
 
@@ -79,16 +85,45 @@ export function personDesignation(person: Person): string | null {
   return person.hrProfile?.designation || person.biometricProfile?.designation || null;
 }
 
-/** Leave approvers from the users CSV (approver 1, then approver 2). */
+/** Approver 1 that applies now (department, users.csv or set by hand). */
+export function personPrimaryApprover(person: Person): string | null {
+  if (person.approvers) return person.approvers.approver1?.displayName ?? null;
+  return person.hrProfile?.leaveApprover1Name || person.hrProfile?.leaveApprover2Name || null;
+}
+
+/** The Approver 2 pool that applies now. */
+export function personSecondApprovers(person: Person): string | null {
+  if (person.approvers) {
+    const names = person.approvers.approver2.map((approver) => approver.displayName);
+    return names.length ? names.join(', ') : null;
+  }
+  return person.hrProfile?.leaveApprover2Name ?? null;
+}
+
+/** Approver 1, then the Approver 2 pool. */
 export function personApprovers(person: Person): string | null {
-  const names = [person.hrProfile?.leaveApprover1Name, person.hrProfile?.leaveApprover2Name].filter(
+  const names = [personPrimaryApprover(person), personSecondApprovers(person)].filter(
     (name): name is string => Boolean(name),
   );
   return names.length ? names.join(', ') : null;
 }
 
-export function personPrimaryApprover(person: Person): string | null {
-  return person.hrProfile?.leaveApprover1Name || person.hrProfile?.leaveApprover2Name || null;
+export const LOCKED_APPROVERS = 'locked';
+
+/** Filter value for where the approvers come from ("department", "users_csv", "manual"). */
+export function personApproverSource(person: Person): string {
+  return person.approvers?.source ?? 'department';
+}
+
+/** 'counted' / 'not_counted', for the Attendance (LOP) filter. */
+export function personAttendance(person: Person): 'counted' | 'not_counted' {
+  return person.attendance?.counted ? 'counted' : 'not_counted';
+}
+
+/** "Counted from 2026-12-01" / "Not counted". */
+export function personAttendanceLabel(person: Person): string {
+  if (!person.attendance?.counted) return 'Not counted';
+  return person.attendance.from ? `Counted from ${person.attendance.from}` : 'Counted';
 }
 
 export function personContactEmail(person: Person): string {
@@ -114,9 +149,13 @@ function columnText(person: Person, id: PeopleColumnId): string {
     case 'department':
       return personDepartment(person) ?? '';
     case 'approver':
-      return personApprovers(person) ?? '';
+      return personPrimaryApprover(person) ?? '';
+    case 'approver2':
+      return personSecondApprovers(person) ?? '';
     case 'location':
       return person.location?.name ?? '';
+    case 'attendance':
+      return personAttendanceLabel(person);
     case 'card':
       return person.attendanceIdentity?.cardNumber ?? '';
     case 'source':
@@ -137,6 +176,10 @@ export interface PeopleFilters {
   designations: readonly string[];
   locations: readonly string[];
   approvers?: readonly string[];
+  /** department / users_csv / manual / locked */
+  approverSources?: readonly string[];
+  /** counted / not_counted */
+  attendance?: readonly string[];
 }
 
 const facetValue = (value: string | null | undefined) => value || UNASSIGNED;
@@ -163,11 +206,20 @@ export function filterPeople(people: readonly Person[], filters: PeopleFilters):
     if (
       filters.approvers?.length &&
       !filters.approvers.includes(facetValue(personPrimaryApprover(person))) &&
-      !(
-        person.hrProfile?.leaveApprover2Name &&
-        filters.approvers.includes(person.hrProfile.leaveApprover2Name)
+      !(person.approvers?.approver2 ?? []).some((approver) =>
+        filters.approvers!.includes(approver.displayName),
       )
     ) {
+      return false;
+    }
+    if (
+      filters.approverSources?.length &&
+      !filters.approverSources.includes(personApproverSource(person)) &&
+      !(filters.approverSources.includes(LOCKED_APPROVERS) && person.approvers?.locked)
+    ) {
+      return false;
+    }
+    if (filters.attendance?.length && !filters.attendance.includes(personAttendance(person))) {
       return false;
     }
     if (!term) return true;
@@ -271,7 +323,7 @@ export const peopleGroupLabels: Record<PeopleGroupBy, string> = {
   none: 'No grouping',
   department: 'Department',
   designation: 'Designation',
-  approver: 'Leave approver',
+  approver: 'Approver 1',
   location: 'Location',
   status: 'Status',
   source: 'Profile source',

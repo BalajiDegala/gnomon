@@ -3,6 +3,7 @@ import type {
   LeaveBalanceImportResponse,
   TimecardDataImportResponse,
   ApprovalPreferencesDto,
+  CreateDepartmentRequest,
   UpdateDepartmentApprovalPolicyRequest,
   UserDirectoryImportResponse,
 } from '@gnomon/shared';
@@ -17,7 +18,7 @@ interface PreferencesResponse {
 export function useApprovalPreferences() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
-  const canManage = user?.permissions.includes('policy:manage') ?? false;
+  const canManage = user?.permissions.includes('approvers:manage') ?? false;
   const canImport = user?.permissions.includes('imports:create') ?? false;
   const query = useQuery({
     queryKey: ['administration', 'approval-preferences'],
@@ -38,6 +39,43 @@ export function useApprovalPreferences() {
       }),
     onSuccess: (response) => {
       queryClient.setQueryData(['administration', 'approval-preferences'], response);
+    },
+  });
+  const departments = useMutation({
+    mutationFn: (
+      change:
+        | { kind: 'create'; input: CreateDepartmentRequest }
+        | { kind: 'rename'; policyId: string; departmentName: string }
+        | { kind: 'merge'; policyId: string; intoPolicyId: string }
+        | { kind: 'delete'; policyId: string },
+    ) => {
+      const base = '/api/v1/administration/approval-policies';
+      if (change.kind === 'create') {
+        return request<PreferencesResponse>(base, {
+          method: 'POST',
+          body: JSON.stringify(change.input),
+        });
+      }
+      if (change.kind === 'rename') {
+        return request<PreferencesResponse>(`${base}/${change.policyId}/rename`, {
+          method: 'POST',
+          body: JSON.stringify({ departmentName: change.departmentName }),
+        });
+      }
+      if (change.kind === 'merge') {
+        return request<PreferencesResponse>(`${base}/${change.policyId}/merge`, {
+          method: 'POST',
+          body: JSON.stringify({ intoPolicyId: change.intoPolicyId }),
+        });
+      }
+      return request<PreferencesResponse>(`${base}/${change.policyId}`, { method: 'DELETE' });
+    },
+    onSuccess: async (response) => {
+      queryClient.setQueryData(['administration', 'approval-preferences'], response);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['employees'] }),
+        queryClient.invalidateQueries({ queryKey: ['departments'] }),
+      ]);
     },
   });
   const upload = useMutation({
@@ -88,6 +126,11 @@ export function useApprovalPreferences() {
     savingPolicyId: update.isPending ? (update.variables?.policyId ?? null) : null,
     update: (policyId: string, input: UpdateDepartmentApprovalPolicyRequest) =>
       update.mutateAsync({ policyId, input }),
+    /** Add, rename, merge or remove a department. */
+    changeDepartment: departments.mutateAsync,
+    isChangingDepartment: departments.isPending,
+    departmentError: departments.error,
+    resetDepartmentError: departments.reset,
     isUploading: upload.isPending,
     importResult: upload.data,
     upload: (file: File) => upload.mutateAsync(file),

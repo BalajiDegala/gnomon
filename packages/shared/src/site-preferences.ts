@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { UpdateLdapSettingsRequestSchema, UpdateLdapSyncRequestSchema } from './ldap.js';
+import { OvertimeSettingsSchema } from './overtime.js';
 import { ShiftRequestSchema } from './shift.js';
 import { UpdateSmtpSettingsRequestSchema } from './smtp.js';
 import { TipsSettingsSchema } from './tips.js';
@@ -22,6 +23,7 @@ export const SitePreferencesSectionSchema = z.enum([
   'ldapSync',
   'tips',
   'departmentApprovals',
+  'overtime',
 ]);
 export type SitePreferencesSection = z.infer<typeof SitePreferencesSectionSchema>;
 
@@ -32,6 +34,7 @@ export const sitePreferencesSectionLabels: Record<SitePreferencesSection, string
   ldapSync: 'Directory sync',
   tips: 'Tips',
   departmentApprovals: 'Department approvers',
+  overtime: 'Overtime & comp off',
 };
 
 export const DepartmentApprovalExportSchema = z.object({
@@ -53,6 +56,7 @@ export const SitePreferencesFileSchema = z.object({
   ldapSync: UpdateLdapSyncRequestSchema.nullable().optional(),
   tips: TipsSettingsSchema.optional(),
   departmentApprovals: z.array(DepartmentApprovalExportSchema).max(1_000).optional(),
+  overtime: OvertimeSettingsSchema.optional(),
 });
 export type SitePreferencesFile = z.infer<typeof SitePreferencesFileSchema>;
 

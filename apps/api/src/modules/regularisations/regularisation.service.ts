@@ -5,12 +5,13 @@ import {
   type CreateRegularisationRequest,
   type RegularisationDecisionRequest,
   type RegularisationRequestDto,
-  type RoleCode,
 } from '@gnomon/shared';
+import { grantCovers, teamRoleCodes } from '../roles/access-conditions.js';
 import { Types } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
 import { Employee, type EmployeeDocument } from '../employees/employee.model.js';
+import { syncCarryForwardStatus } from '../overtime/overtime.service.js';
 import { reconcileDailyTimecard } from '../reconciliation/reconciliation.service.js';
 import {
   RegularisationRequest,
@@ -45,7 +46,7 @@ function employeeName(employee: Pick<EmployeeDocument, 'firstName' | 'lastName'>
   return `${employee.firstName} ${employee.lastName}`.trim();
 }
 
-function toDto(
+export function toRegularisationDto(
   request: RegularisationRequestDocument,
   employee: Pick<EmployeeDocument, '_id' | 'employeeCode' | 'firstName' | 'lastName'>,
 ): RegularisationRequestDto {
@@ -61,6 +62,9 @@ function toDto(
     requestedEnd: request.requestedEnd.toISOString(),
     requestedMinutes: request.requestedMinutes,
     reason: request.reason,
+    kind: request.kind ?? 'correction',
+    carriedFromDate: request.carriedFromDate ?? null,
+    carriedMinutes: request.carriedMinutes ?? null,
     status: request.status,
     currentStep: request.currentStep,
     approvalPolicyVersion: request.approvalPolicyVersion,
@@ -123,7 +127,7 @@ export function validateCorrectionWindow(input: CreateRegularisationRequest, now
   return { start, end, duration };
 }
 
-function hasRoleGrant(user: AuthUser, roleCodes: RoleCode[], scopeTypes?: string[]): boolean {
+function hasRoleGrant(user: AuthUser, roleCodes: string[], scopeTypes?: string[]): boolean {
   return user.grants.some(
     (grant) =>
       roleCodes.includes(grant.roleCode) &&
@@ -132,45 +136,41 @@ function hasRoleGrant(user: AuthUser, roleCodes: RoleCode[], scopeTypes?: string
   );
 }
 
+/**
+ * Stage 1: the person's reporting manager, through any role that can approve
+ * regularisation for them (Reporting Manager, a custom role, or admin).
+ */
 export function canApproveManagerStep(user: AuthUser, employee: EmployeeDocument): boolean {
   if (String(employee._id) === user.employeeId) return false;
   if (String(employee.reportingManagerId) !== user.employeeId) return false;
 
   return user.grants.some(
     (grant) =>
-      ['REPORTING_MANAGER', 'SYSTEM_ADMIN'].includes(grant.roleCode) &&
       grant.permissions.includes('regularisation:approve') &&
-      (grant.scope.type === 'company' ||
-        (grant.scope.type === 'direct_reports' &&
-          (grant.scope.ids.length === 0 || grant.scope.ids.includes(String(employee._id))))),
+      grant.scope.type !== 'self' &&
+      grantCovers(grant, employee, user.employeeId),
   );
 }
 
+/**
+ * Stage 2 (HR): any role beyond the team roles that can approve regularisation
+ * for this person (HR, Attendance Administrator, admin or a custom HR role).
+ */
 export function canApproveHrStep(user: AuthUser, employee: EmployeeDocument): boolean {
   if (String(employee._id) === user.employeeId) return false;
 
-  return user.grants.some((grant) => {
-    if (
-      !['HR', 'ATTENDANCE_ADMIN', 'SYSTEM_ADMIN'].includes(grant.roleCode) ||
-      !grant.permissions.includes('regularisation:approve')
-    ) {
-      return false;
-    }
-    if (grant.scope.type === 'company') return true;
-    if (grant.scope.type === 'department') {
-      return Boolean(
-        employee.departmentId && grant.scope.ids.includes(String(employee.departmentId)),
-      );
-    }
-    if (grant.scope.type === 'location') {
-      return Boolean(employee.locationId && grant.scope.ids.includes(String(employee.locationId)));
-    }
-    return false;
-  });
+  return user.grants.some(
+    (grant) =>
+      !teamRoleCodes.has(grant.roleCode) &&
+      grant.permissions.includes('regularisation:approve') &&
+      grant.scope.type !== 'self' &&
+      grant.scope.type !== 'direct_reports' &&
+      grantCovers(grant, employee, user.employeeId),
+  );
 }
 
 function actorRole(user: AuthUser, step: 1 | 2): RegularisationActorRole {
-  const candidates: Array<[RoleCode, RegularisationActorRole]> =
+  const candidates: Array<[string, RegularisationActorRole]> =
     step === 1
       ? [
           ['REPORTING_MANAGER', 'reporting_manager'],
@@ -195,7 +195,7 @@ export async function listMyRegularisations(user: AuthUser): Promise<Regularisat
     .sort({ submittedAt: -1 })
     .lean()
     .exec();
-  return requests.map((request) => toDto(request, employee));
+  return requests.map((request) => toRegularisationDto(request, employee));
 }
 
 export async function createRegularisation(
@@ -254,7 +254,7 @@ export async function createRegularisation(
       submittedAt: now,
     });
     await reconcileDailyTimecard(user.employeeId, input.workDate, now);
-    return toDto(request, employee);
+    return toRegularisationDto(request, employee);
   } catch (error) {
     if (isDuplicateKeyError(error)) {
       throw new HttpError(
@@ -283,7 +283,8 @@ export async function cancelRegularisation(
   const employee = await Employee.findById(user.employeeId).lean().exec();
   if (!employee) throw new HttpError(404, 'Employee profile not found', 'EMPLOYEE_NOT_FOUND');
   await reconcileDailyTimecard(user.employeeId, request.workDate, now);
-  return toDto(request, employee);
+  if (request.kind === 'carry_forward') await syncCarryForwardStatus(request._id);
+  return toRegularisationDto(request, employee);
 }
 
 export async function listRegularisationApprovals(
@@ -323,7 +324,7 @@ export async function listRegularisationApprovals(
       request.status === 'pending_manager'
         ? managerEnabled && canApproveManagerStep(user, employee)
         : hrEnabled && canApproveHrStep(user, employee);
-    return allowed ? [toDto(request, employee)] : [];
+    return allowed ? [toRegularisationDto(request, employee)] : [];
   });
 }
 
@@ -349,7 +350,7 @@ export async function listRegularisationDecisionHistory(
   const employeeById = new Map(employees.map((employee) => [String(employee._id), employee]));
   return requests.flatMap((request) => {
     const employee = employeeById.get(String(request.employeeId));
-    return employee ? [toDto(request, employee)] : [];
+    return employee ? [toRegularisationDto(request, employee)] : [];
   });
 }
 
@@ -405,5 +406,6 @@ export async function decideRegularisation(
     throw new HttpError(409, 'The request was already decided', 'REQUEST_ALREADY_DECIDED');
   }
   await reconcileDailyTimecard(String(employee._id), updated.workDate, now);
-  return toDto(updated, employee);
+  if (updated.kind === 'carry_forward') await syncCarryForwardStatus(updated._id);
+  return toRegularisationDto(updated, employee);
 }

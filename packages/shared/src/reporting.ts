@@ -108,9 +108,48 @@ export const WorkforceReportDtoSchema = z.object({
 });
 export type WorkforceReportDto = z.infer<typeof WorkforceReportDtoSchema>;
 
-export const AttendanceDetailsQuerySchema = z.object({
-  month: CalendarMonthSchema.optional(),
-});
+/** Longest range Attendance details loads at once. */
+export const MAX_ATTENDANCE_RANGE_DAYS = 92;
+
+export const AttendanceDetailsQuerySchema = z
+  .object({
+    /** A whole month (used when no dates are given). */
+    month: CalendarMonthSchema.optional(),
+    /** A range of work dates, at most MAX_ATTENDANCE_RANGE_DAYS long. */
+    dateFrom: z.string().date().optional(),
+    dateTo: z.string().date().optional(),
+    /** Inactive people are hidden unless asked for. */
+    includeInactive: z
+      .union([z.boolean(), z.enum(['true', 'false'])])
+      .transform((value) => value === true || value === 'true')
+      .default(false),
+  })
+  .superRefine((value, context) => {
+    if (Boolean(value.dateFrom) !== Boolean(value.dateTo)) {
+      context.addIssue({ code: 'custom', path: ['dateTo'], message: 'Give both dates' });
+      return;
+    }
+    if (value.dateFrom && value.dateTo) {
+      if (value.dateFrom > value.dateTo) {
+        context.addIssue({
+          code: 'custom',
+          path: ['dateTo'],
+          message: 'The end date must be on or after the start date',
+        });
+      }
+      const days =
+        (Date.parse(`${value.dateTo}T00:00:00Z`) - Date.parse(`${value.dateFrom}T00:00:00Z`)) /
+          86_400_000 +
+        1;
+      if (days > MAX_ATTENDANCE_RANGE_DAYS) {
+        context.addIssue({
+          code: 'custom',
+          path: ['dateTo'],
+          message: `Choose at most ${MAX_ATTENDANCE_RANGE_DAYS} days`,
+        });
+      }
+    }
+  });
 export type AttendanceDetailsQuery = z.infer<typeof AttendanceDetailsQuerySchema>;
 
 const SourceEndpointSchema = z.object({
@@ -158,8 +197,67 @@ export const AttendanceDetailsRowSchema = z.object({
   payableMinutes: z.number().int().nonnegative(),
   anomalies: z.array(z.string()),
   workContext: WorkContextSchema,
+  /** The person's details, for filtering. */
+  designation: z.string().nullable().optional(),
+  locationName: z.string().nullable().optional(),
+  employmentType: z.enum(['permanent', 'contract']).nullable().optional(),
+  reportingManagerName: z.string().nullable().optional(),
+  employeeStatus: z.enum(['active', 'inactive']).optional(),
+  /** Expected start and end of the day (shift), and the first in / last out seen. */
+  expectedStart: z.string().datetime().nullable().optional(),
+  expectedEnd: z.string().datetime().nullable().optional(),
+  attendanceStart: z.string().datetime().nullable().optional(),
+  attendanceEnd: z.string().datetime().nullable().optional(),
+  requiredMinutes: z.number().int().nonnegative().optional(),
+  /** Minutes after the expected start of the first in (0 when on time). */
+  lateMinutes: z.number().int().nonnegative().optional(),
+  /** Minutes before the expected end of the last out (0 when not early). */
+  earlyMinutes: z.number().int().nonnegative().optional(),
+  /** Where the final result comes from (calculated, regularised, leave, holiday, HR). */
+  finalSource: z
+    .enum(['calculated', 'regularised', 'approved_leave', 'holiday', 'hr_override'])
+    .optional(),
+  override: z
+    .lazy(() => AttendanceOverrideDtoSchema)
+    .nullable()
+    .optional(),
 });
 export type AttendanceDetailsRow = z.infer<typeof AttendanceDetailsRowSchema>;
+
+/** An HR correction of one day. */
+export const attendanceOverrideStatuses = ['present', 'half_day', 'absent'] as const;
+export const AttendanceOverrideStatusSchema = z.enum(attendanceOverrideStatuses);
+export type AttendanceOverrideStatus = z.infer<typeof AttendanceOverrideStatusSchema>;
+export const attendanceOverrideLabels: Record<AttendanceOverrideStatus, string> = {
+  present: 'Present',
+  half_day: 'Half day',
+  absent: 'LOP',
+};
+
+export const AttendanceOverrideDtoSchema = z.object({
+  status: AttendanceOverrideStatusSchema,
+  reason: z.string(),
+  byName: z.string(),
+  at: z.string().datetime(),
+});
+export type AttendanceOverrideDto = z.infer<typeof AttendanceOverrideDtoSchema>;
+
+/** A person in Attendance details (for the monthly grid and people filters). */
+export const AttendancePersonSchema = z.object({
+  id: z.string(),
+  employeeCode: z.string(),
+  displayName: z.string(),
+  status: z.enum(['active', 'inactive']),
+  departmentName: z.string().nullable(),
+  designation: z.string().nullable(),
+  locationName: z.string().nullable(),
+  employmentType: z.enum(['permanent', 'contract']).nullable(),
+  reportingManagerName: z.string().nullable(),
+  /** Attendance (LOP) counted from this day; null when not counted. */
+  countedFrom: z.string().date().nullable(),
+  deactivatedOn: z.string().date().nullable(),
+});
+export type AttendancePerson = z.infer<typeof AttendancePersonSchema>;
 
 export const AttendanceDetailsMonthAvailabilitySchema = z.object({
   month: CalendarMonthSchema,
@@ -180,6 +278,13 @@ export type AttendanceDetailsMonthAvailability = z.infer<
 
 export const AttendanceDetailsDtoSchema = z.object({
   month: CalendarMonthSchema,
+  /** The work dates shown (a whole month unless a range was asked for). */
+  dateFrom: z.string().date().optional(),
+  dateTo: z.string().date().optional(),
+  /** Everyone in scope, including people with no rows in the range. */
+  people: z.array(AttendancePersonSchema).optional(),
+  /** Whether the signed-in user may correct days and send reminders. */
+  canOverride: z.boolean().optional(),
   latestRecordedMonth: CalendarMonthSchema.nullable(),
   availableMonths: z.array(AttendanceDetailsMonthAvailabilitySchema),
   generatedAt: z.string().datetime(),
@@ -195,6 +300,102 @@ export const AttendanceDetailsDtoSchema = z.object({
   rows: z.array(AttendanceDetailsRowSchema),
 });
 export type AttendanceDetailsDto = z.infer<typeof AttendanceDetailsDtoSchema>;
+
+/** Everything about one person's day, for the day panel. */
+export const AttendanceDayQuerySchema = z.object({
+  employeeId: z.string().regex(/^[a-f\d]{24}$/i),
+  workDate: z.string().date(),
+});
+export type AttendanceDayQuery = z.infer<typeof AttendanceDayQuerySchema>;
+
+export const AttendanceDayDtoSchema = z.object({
+  employee: z.object({
+    id: z.string(),
+    employeeCode: z.string(),
+    displayName: z.string(),
+    departmentName: z.string().nullable(),
+  }),
+  workDate: z.string().date(),
+  row: AttendanceDetailsRowSchema.nullable(),
+  /** Every biometric and access-card punch of the day, oldest first. */
+  punches: z.array(
+    z.object({
+      source: z.string(),
+      eventType: z.string(),
+      occurredAt: z.string().datetime(),
+    }),
+  ),
+  /** Website timecard sessions. */
+  sessions: z.array(
+    z.object({
+      startedAt: z.string().datetime(),
+      stoppedAt: z.string().datetime().nullable(),
+      status: z.string(),
+      workMode: z.string().nullable(),
+    }),
+  ),
+  leave: z.array(
+    z.object({
+      id: z.string(),
+      leaveType: z.string(),
+      dayPart: z.string(),
+      status: z.string(),
+    }),
+  ),
+  regularisations: z.array(
+    z.object({
+      id: z.string(),
+      status: z.string(),
+      requestedStart: z.string().datetime().nullable(),
+      requestedEnd: z.string().datetime().nullable(),
+      reason: z.string(),
+    }),
+  ),
+  override: AttendanceOverrideDtoSchema.nullable(),
+  /** Earlier corrections of this day, newest first. */
+  overrideHistory: z.array(
+    AttendanceOverrideDtoSchema.extend({
+      status: z.union([AttendanceOverrideStatusSchema, z.literal('cleared')]),
+    }),
+  ),
+  lastReminderAt: z.string().datetime().nullable(),
+  canOverride: z.boolean(),
+});
+export type AttendanceDayDto = z.infer<typeof AttendanceDayDtoSchema>;
+
+/** HR correction of a day, or `clear` to go back to the calculated result. */
+export const AttendanceOverrideRequestSchema = z.object({
+  employeeId: z.string().regex(/^[a-f\d]{24}$/i),
+  workDate: z.string().date(),
+  status: z.union([AttendanceOverrideStatusSchema, z.literal('clear')]),
+  reason: z.string().trim().min(3, 'Give a reason').max(300),
+});
+export type AttendanceOverrideRequest = z.infer<typeof AttendanceOverrideRequestSchema>;
+
+/** Ask people to explain days (in Catch-up), by notification and email. */
+export const AttendanceReminderRequestSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        employeeId: z.string().regex(/^[a-f\d]{24}$/i),
+        workDate: z.string().date(),
+      }),
+    )
+    .min(1)
+    .max(500),
+  note: z.string().trim().max(300).default(''),
+});
+export type AttendanceReminderRequest = z.input<typeof AttendanceReminderRequestSchema>;
+
+export const AttendanceReminderResultSchema = z.object({
+  /** People notified (one message per person, listing their days). */
+  people: z.number().int().nonnegative(),
+  days: z.number().int().nonnegative(),
+  emailed: z.number().int().nonnegative(),
+  /** Days already reminded today, or that need no answer. */
+  skipped: z.number().int().nonnegative(),
+});
+export type AttendanceReminderResult = z.infer<typeof AttendanceReminderResultSchema>;
 
 /* ------------------------------------------------ team timesheet review */
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { PermissionCodeSchema, RoleCodeSchema, ScopeTypeSchema } from './authorization.js';
+import { AccessConditionSchema, PermissionCodeSchema, ScopeTypeSchema } from './authorization.js';
 
 /** Login uses the directory User ID (the users.csv "User ID" column), not email. */
 export const LoginRequestSchema = z.object({
@@ -17,11 +17,12 @@ export const LoginRequestSchema = z.object({
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
 export const AuthorizationGrantSchema = z.object({
-  roleCode: RoleCodeSchema,
+  roleCode: z.string(),
   permissions: z.array(PermissionCodeSchema),
   scope: z.object({
     type: ScopeTypeSchema,
     ids: z.array(z.string()),
+    conditions: z.array(AccessConditionSchema).optional(),
   }),
 });
 export type AuthorizationGrant = z.infer<typeof AuthorizationGrantSchema>;

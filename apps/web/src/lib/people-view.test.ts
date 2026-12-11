@@ -8,6 +8,7 @@ import {
   orderPeople,
   parsePeopleSort,
   UNASSIGNED,
+  personAttendanceLabel,
 } from './people-view';
 
 function person(
@@ -26,6 +27,9 @@ function person(
     timezone: 'Asia/Kolkata',
     status,
     profileSource: 'manual',
+    attendance:
+      status === 'active' ? { counted: true, from: '2026-12-01' } : { counted: false, from: null },
+    deactivatedOn: status === 'active' ? null : '2026-12-05',
     employmentType: 'permanent',
     joiningDate: null,
     probationStatus: 'confirmed',
@@ -77,6 +81,17 @@ describe('people view', () => {
       filterPeople(people, { ...noFilters, departments: [UNASSIGNED] }).map((p) => p.id),
     ).toEqual(['3']);
     expect(filterPeople(people, { ...noFilters, search: 'roto' }).map((p) => p.id)).toEqual(['1']);
+  });
+
+  it('filters and labels by attendance (LOP) counting', () => {
+    expect(
+      filterPeople(people, { ...noFilters, attendance: ['not_counted'] }).map((p) => p.id),
+    ).toEqual(['3']);
+    expect(
+      filterPeople(people, { ...noFilters, attendance: ['counted'] }).map((p) => p.id),
+    ).toEqual(['1', '2']);
+    expect(personAttendanceLabel(people[0]!)).toBe('Counted from 2026-12-01');
+    expect(personAttendanceLabel(people[2]!)).toBe('Not counted');
   });
 
   it('groups by department with unassigned last, then sorts inside groups', () => {

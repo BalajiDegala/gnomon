@@ -75,6 +75,57 @@ export type UpdateDepartmentApprovalPolicyRequest = z.infer<
   typeof UpdateDepartmentApprovalPolicyRequestSchema
 >;
 
+const DepartmentNameSchema = z
+  .string()
+  .trim()
+  .min(2, 'Enter a department name')
+  .max(120)
+  .refine(
+    (value) => !/[\u0000-\u001f]/.test(value),
+    'Department names cannot contain control characters',
+  );
+
+/** A new department. Approvers can be chosen now or later. */
+export const CreateDepartmentRequestSchema = z
+  .object({
+    departmentName: DepartmentNameSchema,
+    approvalSteps: z.union([z.literal(1), z.literal(2)]).default(1),
+    approver1EmployeeId: ObjectIdStringSchema.nullable().default(null),
+    approver2EmployeeIds: z.array(ObjectIdStringSchema).max(10).default([]),
+  })
+  .superRefine((value, context) => {
+    if (value.approvalSteps === 2 && value.approver2EmployeeIds.length === 0) {
+      context.addIssue({
+        code: 'custom',
+        path: ['approver2EmployeeIds'],
+        message: 'At least one second approver is required for a two-stage policy',
+      });
+    }
+    if (
+      value.approver1EmployeeId &&
+      value.approver2EmployeeIds.includes(value.approver1EmployeeId)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['approver2EmployeeIds'],
+        message: 'The first approver cannot also be in the second-approval pool',
+      });
+    }
+  });
+export type CreateDepartmentRequest = z.input<typeof CreateDepartmentRequestSchema>;
+
+/** Rename a department; everyone in it moves to the new name. */
+export const RenameDepartmentRequestSchema = z.object({ departmentName: DepartmentNameSchema });
+export type RenameDepartmentRequest = z.infer<typeof RenameDepartmentRequestSchema>;
+
+/** Move everyone from one department into another and remove the first. */
+export const MergeDepartmentRequestSchema = z.object({ intoPolicyId: ObjectIdStringSchema });
+export type MergeDepartmentRequest = z.infer<typeof MergeDepartmentRequestSchema>;
+
+/** Department names people can be placed in (People page). */
+export const DepartmentNamesDtoSchema = z.object({ departments: z.array(z.string()) });
+export type DepartmentNamesDto = z.infer<typeof DepartmentNamesDtoSchema>;
+
 export const ApprovalRouteImportResponseSchema = z.object({
   fileName: z.string(),
   departmentsUpdated: z.number().int().nonnegative(),

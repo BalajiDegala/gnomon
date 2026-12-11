@@ -7,6 +7,9 @@ import {
   UpdateEmployeeLocationRequestSchema,
   UpdateLeaveBalanceRequestSchema,
   UpdateDepartmentApprovalPolicyRequestSchema,
+  CreateDepartmentRequestSchema,
+  MergeDepartmentRequestSchema,
+  RenameDepartmentRequestSchema,
 } from '@gnomon/shared';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -24,7 +27,11 @@ import {
   upsertHoliday,
 } from './policy.service.js';
 import {
+  createDepartment,
+  deleteDepartment,
   listApprovalPreferences,
+  mergeDepartment,
+  renameDepartment,
   updateDepartmentApprovalPolicy,
 } from './approval-policy.service.js';
 
@@ -33,10 +40,37 @@ const EmployeeParamsSchema = z.object({ employeeCode: z.string().trim().min(2).m
 const ApprovalPolicyParamsSchema = z.object({ policyId: z.string().regex(/^[a-f\d]{24}$/i) });
 
 export const approvalPolicyAdministrationRouter = Router();
-approvalPolicyAdministrationRouter.use(requireAuth, requirePermission('policy:manage'));
+approvalPolicyAdministrationRouter.use(requireAuth, requirePermission('approvers:manage'));
 
 approvalPolicyAdministrationRouter.get('/', async (_request, response) => {
   response.json({ preferences: await listApprovalPreferences() });
+});
+
+/** A new department (approvers optional). */
+approvalPolicyAdministrationRouter.post('/', async (request, response) => {
+  const input = CreateDepartmentRequestSchema.parse(request.body);
+  response.status(201).json({ preferences: await createDepartment(request.authUser!, input) });
+});
+
+approvalPolicyAdministrationRouter.post('/:policyId/rename', async (request, response) => {
+  const { policyId } = ApprovalPolicyParamsSchema.parse(request.params);
+  const { departmentName } = RenameDepartmentRequestSchema.parse(request.body);
+  response.json({
+    preferences: await renameDepartment(request.authUser!, policyId, departmentName),
+  });
+});
+
+approvalPolicyAdministrationRouter.post('/:policyId/merge', async (request, response) => {
+  const { policyId } = ApprovalPolicyParamsSchema.parse(request.params);
+  const { intoPolicyId } = MergeDepartmentRequestSchema.parse(request.body);
+  response.json({
+    preferences: await mergeDepartment(request.authUser!, policyId, intoPolicyId),
+  });
+});
+
+approvalPolicyAdministrationRouter.delete('/:policyId', async (request, response) => {
+  const { policyId } = ApprovalPolicyParamsSchema.parse(request.params);
+  response.json({ preferences: await deleteDepartment(request.authUser!, policyId) });
 });
 
 approvalPolicyAdministrationRouter.put('/:policyId', async (request, response) => {

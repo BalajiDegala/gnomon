@@ -8,7 +8,7 @@ import { listShifts, saveShift } from './shift.service.js';
 const ShiftParamsSchema = z.object({ shiftId: z.string().regex(/^[a-f\d]{24}$/i) });
 
 export const shiftAdministrationRouter = Router();
-shiftAdministrationRouter.use(requireAuth, requirePermission('policy:manage'));
+shiftAdministrationRouter.use(requireAuth, requirePermission('settings:organisation'));
 
 shiftAdministrationRouter.get('/', async (_request, response) => {
   response.json({ shifts: await listShifts() });

@@ -1,0 +1,6 @@
+projectKey=gnomon
+serverUrl=http://0.0.0.0:9000
+serverVersion=26.12.0.136340
+dashboardUrl=http://0.0.0.0:9000/dashboard?id=gnomon
+ceTaskId=dd5fe4b1-cd43-4cd9-869b-67da1686d2b3
+ceTaskUrl=http://0.0.0.0:9000/api/ce/task?id=dd5fe4b1-cd43-4cd9-869b-67da1686d2b3

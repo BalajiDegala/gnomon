@@ -8,6 +8,7 @@ import {
   Chip,
   CircularProgress,
   Divider,
+  FormControlLabel,
   IconButton,
   InputAdornment,
   ListItemText,
@@ -15,6 +16,7 @@ import {
   Menu,
   MenuItem,
   Stack,
+  Switch,
   TextField,
   ToggleButton,
   ToggleButtonGroup,
@@ -34,17 +36,38 @@ import {
   Plus,
   Rows3,
   Rows4,
+  BellRing,
+  CalendarDays,
   Search,
+  Table2,
   X,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { AttendanceDayDrawer } from '../components/attendance/AttendanceDayDrawer';
+import { MusterGrid } from '../components/attendance/MusterGrid';
+import { RangePicker, rangeLabel } from '../components/attendance/RangePicker';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DataGrid, type DataGridColumn } from '../components/data-view/DataGrid';
-import { MonthPicker } from '../components/data-view/MonthPicker';
-import { mergeAttendanceRows, useAttendanceDetails } from '../lib/attendance-details';
+import { MultiSelectFilter } from '../components/data-view/MultiSelectFilter';
+import {
+  mergeAttendanceRows,
+  useAttendanceActions,
+  useAttendanceDetails,
+} from '../lib/attendance-details';
 import {
   attendanceColumnIds,
+  attendanceFlagLabels,
+  attendanceFlags,
   attendanceGroupOptions,
+  buildMuster,
+  buildMusterExport,
+  datesBetween,
+  matchesPeopleFilters,
+  NO_VALUE,
+  personValue,
+  todayWorkDate,
+  type AttendanceFlag,
   attendanceSourceFilters,
   attendanceStatusFilters,
   attendanceStatusOrder,
@@ -78,10 +101,15 @@ import { downloadCsv } from '../lib/csv';
 import { fullscreenShortcutLabel, useFullscreenMode } from '../lib/use-fullscreen-mode';
 import {
   parseEnumValue,
+  parseIsoDate,
   parseShortSearch,
   parseYearMonth,
   useUrlQueryState,
 } from '../lib/url-query-state';
+
+/** `inactive=1` in the address: include inactive people. */
+const parseFlag = (value: string): '' | '1' | null =>
+  value === '1' ? '1' : value === '' ? '' : null;
 
 /* ---------------------------------------------------------- preferences */
 
@@ -184,6 +212,37 @@ const parseColumns = (value: unknown): AttendanceColumnId[] | null => {
 };
 
 const parseStatusFilter = (value: string) => parseEnumValue(value, attendanceStatusFilters);
+const NO_VALUES: readonly string[] = [];
+const NO_FLAGS: readonly AttendanceFlag[] = [];
+/** Lists in the URL are joined with "|" (names may contain commas). */
+const parseList = (value: string): readonly string[] | null =>
+  value.length <= 2000 ? value.split('|').filter(Boolean).slice(0, 100) : null;
+const serializeList = (values: readonly string[]) => values.join('|');
+const parseFlags = (value: string): readonly AttendanceFlag[] | null =>
+  value
+    .split('|')
+    .filter((flag): flag is AttendanceFlag => attendanceFlags.includes(flag as AttendanceFlag));
+const attendanceViews = ['days', 'muster'] as const;
+type AttendanceView = (typeof attendanceViews)[number];
+const parseView = (value: string) => parseEnumValue(value, attendanceViews);
+
+/** Filter options from the values present, with counts, "none" last. */
+function optionsFor(values: Array<string | null | undefined>) {
+  const counts = new Map<string, number>();
+  for (const value of values) {
+    const key = value || NO_VALUE;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort(([left], [right]) =>
+      left === NO_VALUE ? 1 : right === NO_VALUE ? -1 : left.localeCompare(right),
+    )
+    .map(([value, count]) => ({
+      value,
+      label: value === NO_VALUE ? '(none)' : value,
+      secondary: count.toLocaleString('en-IN'),
+    }));
+}
 const parseWorkModeFilter = (value: string) => parseEnumValue(value, workModeFilters);
 const parseSourceFilter = (value: string) => parseEnumValue(value, attendanceSourceFilters);
 const parseGroupBy = (value: string) => parseEnumValue(value, attendanceGroupOptions);
@@ -635,6 +694,40 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 export function AttendanceDetailsPage() {
   const [month, setMonth] = useUrlQueryState('month', '', parseYearMonth);
+  const [rangeFrom, setRangeFrom] = useUrlQueryState('from', '', parseIsoDate);
+  const [rangeTo, setRangeTo] = useUrlQueryState('to', '', parseIsoDate);
+  const [view, setView] = useUrlQueryState<AttendanceView>('view', 'days', parseView);
+  const [departments, setDepartments] = useUrlQueryState(
+    'dept',
+    NO_VALUES,
+    parseList,
+    serializeList,
+  );
+  const [locations, setLocations] = useUrlQueryState('loc', NO_VALUES, parseList, serializeList);
+  const [designations, setDesignations] = useUrlQueryState(
+    'role',
+    NO_VALUES,
+    parseList,
+    serializeList,
+  );
+  const [employmentTypes, setEmploymentTypes] = useUrlQueryState(
+    'type',
+    NO_VALUES,
+    parseList,
+    serializeList,
+  );
+  const [managers, setManagers] = useUrlQueryState('mgr', NO_VALUES, parseList, serializeList);
+  const [shifts, setShifts] = useUrlQueryState('shift', NO_VALUES, parseList, serializeList);
+  const [flags, setFlags] = useUrlQueryState<readonly AttendanceFlag[]>(
+    'issues',
+    NO_FLAGS,
+    parseFlags,
+    serializeList,
+  );
+  const [dayTarget, setDayTarget] = useState<{ employeeId: string; workDate: string } | null>(null);
+  const [confirmRemind, setConfirmRemind] = useState(false);
+  const { remind } = useAttendanceActions();
+  const today = useMemo(() => todayWorkDate(), []);
   const [search, setSearch] = useUrlQueryState('q', '', parseShortSearch);
   const [statusFilter, setStatusFilter] = useUrlQueryState<AttendanceStatusFilter>(
     'status',
@@ -675,9 +768,22 @@ export function AttendanceDetailsPage() {
   const { fullscreen, toggle: toggleFullscreen } = useFullscreenMode();
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const details = useAttendanceDetails(month);
+  const [inactive, setInactive] = useUrlQueryState('inactive', '', parseFlag);
+  const range = useMemo(
+    () => (rangeFrom && rangeTo && rangeFrom <= rangeTo ? { from: rangeFrom, to: rangeTo } : null),
+    [rangeFrom, rangeTo],
+  );
+  const details = useAttendanceDetails(month, inactive === '1', range);
   const attendance = details.attendance;
   const selectedMonth = month || attendance?.month || '';
+  const shownFrom = attendance?.dateFrom ?? range?.from ?? `${selectedMonth}-01`;
+  const shownTo = attendance?.dateTo ?? range?.to ?? shownFrom;
+  const shownLabel = attendance ? rangeLabel(shownFrom, shownTo) : '';
+  const setRange = ({ from, to }: { from: string; to: string }) => {
+    setMonth('');
+    setRangeFrom(from);
+    setRangeTo(to);
+  };
   const biometricMonth = attendance?.availableMonths.find((item) => item.biometricEvents > 0);
 
   useEffect(() => writeStored(COLUMN_STORAGE_KEY, visibleColumns), [visibleColumns]);
@@ -691,8 +797,27 @@ export function AttendanceDetailsPage() {
         search,
         workMode: workModeFilter,
         source: sourceFilter,
+        departments,
+        locations,
+        designations,
+        employmentTypes,
+        managers,
+        shifts,
+        flags,
       }),
-    [mergedRows, search, sourceFilter, workModeFilter],
+    [
+      departments,
+      designations,
+      employmentTypes,
+      flags,
+      locations,
+      managers,
+      mergedRows,
+      search,
+      shifts,
+      sourceFilter,
+      workModeFilter,
+    ],
   );
   const statusCounts = useMemo(() => countByStatus(rowsBeforeStatus), [rowsBeforeStatus]);
   const viewRows = useMemo(
@@ -717,12 +842,121 @@ export function AttendanceDetailsPage() {
     [mergedRows],
   );
 
-  useEffect(() => setPage(0), [groupBy, month, search, sourceFilter, statusFilter, workModeFilter]);
+  /* People filters: options from everyone in scope plus the people in the rows. */
+  const people = attendance?.people;
+  const filterOptions = useMemo(() => {
+    const everyone = [...(people ?? []), ...mergedRows];
+    const byKey = (key: Parameters<typeof personValue>[1]) =>
+      optionsFor(
+        [
+          ...new Map(
+            everyone.map((item) => [
+              'employeeId' in item ? item.employeeId : item.id,
+              personValue(item, key),
+            ]),
+          ).values(),
+        ].map((value) => (value === NO_VALUE ? null : value)),
+      );
+    return {
+      departments: byKey('departments'),
+      locations: byKey('locations'),
+      designations: byKey('designations'),
+      employmentTypes: byKey('employmentTypes').map((option) => ({
+        ...option,
+        label: option.value === NO_VALUE ? '(none)' : humanize(option.value),
+      })),
+      managers: byKey('managers'),
+      shifts: optionsFor(mergedRows.map((row) => row.workContext.shiftName)),
+    };
+  }, [mergedRows, people]);
+  const peopleFilters = { departments, locations, designations, employmentTypes, managers };
+  const peopleFiltersOn = Object.values(peopleFilters).some((values) => values.length > 0);
+
+  /* Monthly muster: everyone matching search and people filters; with status or
+     issue filters, only people who have such a day. */
+  const musterDates = useMemo(
+    () => (attendance ? datesBetween(shownFrom, shownTo) : []),
+    [attendance, shownFrom, shownTo],
+  );
+  const musterLines = useMemo(() => {
+    if (view !== 'muster' || !attendance) return [];
+    const term = search.trim().toLowerCase();
+    const dayFiltersOn =
+      statusFilter !== 'all' ||
+      flags.length > 0 ||
+      shifts.length > 0 ||
+      sourceFilter !== 'all' ||
+      workModeFilter !== 'all';
+    const withMatchingDays = new Set(viewRows.map((row) => row.employeeId));
+    const roster = (people ?? []).filter(
+      (person) =>
+        matchesPeopleFilters(person, peopleFilters) &&
+        (!term ||
+          [person.displayName, person.employeeCode, person.departmentName ?? '']
+            .join(' ')
+            .toLowerCase()
+            .includes(term)) &&
+        (!dayFiltersOn || withMatchingDays.has(person.id)),
+    );
+    const rosterIds = new Set(roster.map((person) => person.id));
+    const lineRows = mergedRows.filter(
+      (row) =>
+        rosterIds.has(row.employeeId) ||
+        (withMatchingDays.has(row.employeeId) && !(people ?? []).length),
+    );
+    return buildMuster(roster, lineRows, musterDates);
+    // peopleFilters is rebuilt each render from its parts, listed here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    attendance,
+    departments,
+    designations,
+    employmentTypes,
+    flags,
+    locations,
+    managers,
+    mergedRows,
+    musterDates,
+    people,
+    search,
+    shifts,
+    sourceFilter,
+    statusFilter,
+    view,
+    viewRows,
+    workModeFilter,
+  ]);
+
+  /* Reminders: past LOP and needs-review days in view that HR has not decided. */
+  const remindItems = useMemo(
+    () =>
+      viewRows
+        .filter(
+          (row) =>
+            row.workDate < today &&
+            row.finalSource !== 'hr_override' &&
+            (row.status === 'absent' ||
+              (row.requiresReview && row.status !== 'pending_regularisation')),
+        )
+        .map((row) => ({ employeeId: row.employeeId, workDate: row.workDate })),
+    [today, viewRows],
+  );
+  const remindPeople = new Set(remindItems.map((item) => item.employeeId)).size;
+
+  useEffect(
+    () => setPage(0),
+    [groupBy, month, rangeFrom, rangeTo, search, sourceFilter, statusFilter, workModeFilter],
+  );
   useEffect(() => setCollapsedGroups(new Set()), [groupBy]);
 
   /* Full screen: a fixed overlay over the app, plus native full screen when allowed. */
 
   function exportCsv() {
+    if (view === 'muster') {
+      const muster = buildMusterExport(musterLines, musterDates);
+      downloadCsv(`attendance-muster-${shownFrom}-to-${shownTo}.csv`, muster.headers, muster.rows);
+      return;
+    }
     const csv = buildAttendanceExport(
       viewRows,
       gridColumns.map((column) => column.id as AttendanceColumnId),
@@ -730,7 +964,7 @@ export function AttendanceDetailsPage() {
     );
     const parts = [
       'attendance-details',
-      selectedMonth || 'latest',
+      range ? `${range.from}-to-${range.to}` : selectedMonth || 'latest',
       statusFilter !== 'all'
         ? attendanceStatusLabels[statusFilter].toLowerCase().replaceAll(' ', '-')
         : null,
@@ -954,8 +1188,18 @@ export function AttendanceDetailsPage() {
     statusFilter !== 'all' ||
     workModeFilter !== 'all' ||
     sourceFilter !== 'all' ||
-    groupBy !== 'none';
+    groupBy !== 'none' ||
+    peopleFiltersOn ||
+    shifts.length > 0 ||
+    flags.length > 0;
   const clearFilters = () => {
+    setDepartments(NO_VALUES);
+    setLocations(NO_VALUES);
+    setDesignations(NO_VALUES);
+    setEmploymentTypes(NO_VALUES);
+    setManagers(NO_VALUES);
+    setShifts(NO_VALUES);
+    setFlags(NO_FLAGS);
     setSearch('');
     setStatusFilter('all');
     setWorkModeFilter('all');
@@ -1003,20 +1247,71 @@ export function AttendanceDetailsPage() {
             Attendance details
           </Typography>
           <Typography sx={{ color: 'text.secondary', fontSize: 12.5, mt: 0.25 }}>
-            {monthLabel(selectedMonth)} · every working day starts as LOP until biometric,
-            access-card or timecard evidence arrives
+            {shownLabel || monthLabel(selectedMonth)} · every working day starts as LOP until
+            biometric, access-card or timecard evidence arrives
+            {details.isFetching && !details.isLoading ? ' · updating…' : ''}
           </Typography>
         </Box>
         <Stack direction="row" sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-          <MonthPicker label="Month" value={selectedMonth} onChange={setMonth} />
+          <RangePicker from={shownFrom} to={shownTo} today={today} onChange={setRange} />
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            value={view}
+            onChange={(_event, value: AttendanceView | null) => value && setView(value)}
+            aria-label="View"
+            sx={{
+              bgcolor: 'var(--g-base)',
+              '& .MuiToggleButton-root': {
+                borderRadius: '10px',
+                px: 1.25,
+                gap: 0.75,
+                textTransform: 'none',
+                fontWeight: 750,
+              },
+            }}
+          >
+            <ToggleButton value="days" data-testid="view-days">
+              <Table2 size={15} /> Days
+            </ToggleButton>
+            <ToggleButton value="muster" data-testid="view-muster">
+              <CalendarDays size={15} /> Muster
+            </ToggleButton>
+          </ToggleButtonGroup>
+          {attendance?.canOverride && (
+            <Tooltip
+              title={
+                remindItems.length
+                  ? `Ask ${remindPeople} people to explain ${remindItems.length} LOP or needs-review days shown`
+                  : 'No past LOP or needs-review days in this view'
+              }
+            >
+              <span>
+                <Button
+                  variant="outlined"
+                  color="inherit"
+                  startIcon={<BellRing size={16} />}
+                  disabled={remindItems.length === 0}
+                  data-testid="remind-all"
+                  onClick={() => setConfirmRemind(true)}
+                  sx={{ borderRadius: '10px', borderColor: 'divider', whiteSpace: 'nowrap' }}
+                >
+                  Remind ({remindPeople.toLocaleString('en-IN')})
+                </Button>
+              </span>
+            </Tooltip>
+          )}
           <Button
             variant="contained"
             startIcon={<Download size={16} />}
-            disabled={!attendance || viewRows.length === 0}
+            disabled={
+              !attendance || (view === 'muster' ? musterLines.length === 0 : viewRows.length === 0)
+            }
             onClick={exportCsv}
+            data-testid="export"
             sx={{ borderRadius: '10px', boxShadow: 'none', whiteSpace: 'nowrap' }}
           >
-            Export CSV
+            {view === 'muster' ? 'Export muster' : 'Export CSV'}
           </Button>
           <Tooltip
             title={
@@ -1048,6 +1343,7 @@ export function AttendanceDetailsPage() {
       {!fullscreen &&
         attendance &&
         !month &&
+        !range &&
         attendance.latestRecordedMonth &&
         selectedMonth !== attendance.latestRecordedMonth && (
           <Alert severity="info">
@@ -1058,6 +1354,7 @@ export function AttendanceDetailsPage() {
       {!fullscreen &&
         attendance &&
         biometricMonth &&
+        !range &&
         selectedMonth !== biometricMonth.month &&
         stats.biometric === 0 && (
           <Alert
@@ -1067,6 +1364,8 @@ export function AttendanceDetailsPage() {
                 color="inherit"
                 size="small"
                 onClick={() => {
+                  setRangeFrom('');
+                  setRangeTo('');
                   setMonth(biometricMonth.month);
                   setSourceFilter('biometric');
                 }}
@@ -1185,6 +1484,20 @@ export function AttendanceDetailsPage() {
               onChange={setWorkModeFilter}
               width={150}
             />
+            <Tooltip title="Inactive people (who left or were deactivated) are hidden unless this is on">
+              <FormControlLabel
+                sx={{ mx: 0.5 }}
+                control={
+                  <Switch
+                    size="small"
+                    checked={inactive === '1'}
+                    onChange={(event) => setInactive(event.target.checked ? '1' : '')}
+                    slotProps={{ input: { 'aria-label': 'Include inactive people' } }}
+                  />
+                }
+                label={<Typography sx={{ fontSize: 12.5 }}>Include inactive</Typography>}
+              />
+            </Tooltip>
             <ToolbarSelect
               label="Group by"
               value={groupBy}
@@ -1275,37 +1588,147 @@ export function AttendanceDetailsPage() {
             />
           </Stack>
 
-          <DataGrid
-            ariaLabel="All employee attendance source details"
-            rows={viewRows}
-            columns={gridColumns}
-            getRowId={(row) => row.id}
-            sort={sortRules}
-            onSort={(key, additive) => setSortRules(nextSort(sortRules, key, additive))}
-            page={page}
-            rowsPerPage={rowsPerPage}
-            onPageChange={setPage}
-            onRowsPerPageChange={(value) => {
-              setRowsPerPage(value);
-              setPage(0);
-            }}
-            density={density}
-            fill={fullscreen}
-            height="calc(100vh - 380px)"
-            emptyTitle={`No attendance in ${monthLabel(attendance.month)}`}
-            emptyMessage={
-              hasFilters
-                ? 'No days match these filters. Clear them to see everything.'
-                : 'Choose another month or upload attendance data for this period.'
-            }
-            getRowGroup={groupBy === 'none' ? undefined : (row) => groupFor(row, groupBy)}
-            collapsedGroups={collapsedGroups}
-            onToggleGroup={toggleGroup}
-            renderGroupSummary={(rows) => <GroupSummary rows={rows} />}
-            onColumnMove={columnOrder.move}
-          />
+          {/* People and issue filters */}
+          <Stack
+            direction="row"
+            data-testid="attendance-filters"
+            sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
+          >
+            <MultiSelectFilter
+              label="Department"
+              values={departments}
+              options={filterOptions.departments}
+              onChange={setDepartments}
+              width={170}
+            />
+            <MultiSelectFilter
+              label="Location"
+              values={locations}
+              options={filterOptions.locations}
+              onChange={setLocations}
+              width={150}
+            />
+            <MultiSelectFilter
+              label="Designation"
+              values={designations}
+              options={filterOptions.designations}
+              onChange={setDesignations}
+              width={160}
+            />
+            <MultiSelectFilter
+              label="Employment"
+              values={employmentTypes}
+              options={filterOptions.employmentTypes}
+              onChange={setEmploymentTypes}
+              width={140}
+            />
+            <MultiSelectFilter
+              label="Manager"
+              values={managers}
+              options={filterOptions.managers}
+              onChange={setManagers}
+              width={160}
+            />
+            <MultiSelectFilter
+              label="Shift"
+              values={shifts}
+              options={filterOptions.shifts}
+              onChange={setShifts}
+              width={140}
+            />
+            <MultiSelectFilter
+              label="Issues"
+              values={flags}
+              options={attendanceFlags.map((flag) => ({
+                value: flag,
+                label: attendanceFlagLabels[flag],
+              }))}
+              onChange={(values) => setFlags(values as AttendanceFlag[])}
+              width={170}
+            />
+          </Stack>
+
+          {view === 'muster' ? (
+            <MusterGrid
+              lines={musterLines}
+              dates={musterDates}
+              today={today}
+              fill={fullscreen}
+              onOpenDay={(employeeId, workDate) => setDayTarget({ employeeId, workDate })}
+            />
+          ) : (
+            <DataGrid
+              ariaLabel="All employee attendance source details"
+              rows={viewRows}
+              columns={gridColumns}
+              getRowId={(row) => row.id}
+              sort={sortRules}
+              onSort={(key, additive) => setSortRules(nextSort(sortRules, key, additive))}
+              page={page}
+              rowsPerPage={rowsPerPage}
+              onPageChange={setPage}
+              onRowsPerPageChange={(value) => {
+                setRowsPerPage(value);
+                setPage(0);
+              }}
+              density={density}
+              fill={fullscreen}
+              height="calc(100vh - 380px)"
+              emptyTitle={`No attendance in ${shownLabel}`}
+              emptyMessage={
+                hasFilters
+                  ? 'No days match these filters. Clear them to see everything.'
+                  : 'Choose another month or upload attendance data for this period.'
+              }
+              getRowGroup={groupBy === 'none' ? undefined : (row) => groupFor(row, groupBy)}
+              collapsedGroups={collapsedGroups}
+              onToggleGroup={toggleGroup}
+              renderGroupSummary={(rows) => <GroupSummary rows={rows} />}
+              onColumnMove={columnOrder.move}
+              onRowClick={(row) =>
+                setDayTarget({ employeeId: row.employeeId, workDate: row.workDate })
+              }
+            />
+          )}
         </>
       ) : null}
+      <AttendanceDayDrawer
+        target={dayTarget}
+        onClose={() => setDayTarget(null)}
+        onMove={(workDate) => dayTarget && setDayTarget({ ...dayTarget, workDate })}
+      />
+      <ConfirmDialog
+        open={confirmRemind}
+        title="Send attendance reminders?"
+        confirmLabel={`Remind ${remindPeople} people`}
+        busy={remind.isPending}
+        onCancel={() => setConfirmRemind(false)}
+        onConfirm={() =>
+          remind.mutate(
+            { items: remindItems.slice(0, 500) },
+            { onSettled: () => setConfirmRemind(false) },
+          )
+        }
+      >
+        <span>
+          {remindPeople} people get a notification (and an email when mail is set up) asking them to
+          explain {remindItems.length} LOP or needs-review days in Catch-up. Each day is reminded at
+          most once a day.
+          {remindItems.length > 500 ? ' Only the first 500 days are sent at once.' : ''}
+        </span>
+      </ConfirmDialog>
+      {remind.data && (
+        <Alert
+          severity="success"
+          onClose={() => remind.reset()}
+          sx={{ position: 'fixed', bottom: 24, right: 24, zIndex: 1400 }}
+          data-testid="remind-result"
+        >
+          Reminded {remind.data.people} people about {remind.data.days} days
+          {remind.data.emailed ? ` (${remind.data.emailed} emailed)` : ''}
+          {remind.data.skipped ? ` · ${remind.data.skipped} skipped (already reminded today)` : ''}.
+        </Alert>
+      )}
     </Box>
   );
 }

@@ -89,6 +89,103 @@ export interface AttendanceFilters {
   status: AttendanceStatusFilter;
   workMode: WorkModeFilter;
   source: AttendanceSourceFilter;
+  /** People filters: values as shown, or NO_VALUE for "none". Empty = everyone. */
+  departments?: readonly string[];
+  locations?: readonly string[];
+  designations?: readonly string[];
+  employmentTypes?: readonly string[];
+  managers?: readonly string[];
+  shifts?: readonly string[];
+  /** Day issues: a row must have at least one of them. */
+  flags?: readonly AttendanceFlag[];
+}
+
+/** Filter value for "no department / location / …". */
+export const NO_VALUE = '__none__';
+
+/** Minutes of grace before a day counts as a late start or an early finish. */
+export const LATE_GRACE_MINUTES = 15;
+
+export const attendanceFlags = [
+  'late',
+  'early',
+  'short',
+  'review',
+  'lop',
+  'pending',
+  'overridden',
+] as const;
+export type AttendanceFlag = (typeof attendanceFlags)[number];
+export const attendanceFlagLabels: Record<AttendanceFlag, string> = {
+  late: `Late in (over ${LATE_GRACE_MINUTES} min)`,
+  early: `Early out (over ${LATE_GRACE_MINUTES} min)`,
+  short: 'Short hours',
+  review: 'Needs review',
+  lop: 'LOP',
+  pending: 'Waiting for a request',
+  overridden: 'Corrected by HR',
+};
+
+function hasEvidence(row: AttendanceDetailsRow): boolean {
+  return (
+    row.biometric.eventCount > 0 || row.accessCard.eventCount > 0 || row.website.sessionCount > 0
+  );
+}
+
+/** The issues of a day, for the Issues filter and the day panel. */
+export function rowFlags(row: AttendanceDetailsRow): Set<AttendanceFlag> {
+  const flags = new Set<AttendanceFlag>();
+  if ((row.lateMinutes ?? 0) > LATE_GRACE_MINUTES) flags.add('late');
+  if ((row.earlyMinutes ?? 0) > LATE_GRACE_MINUTES) flags.add('early');
+  if (
+    hasEvidence(row) &&
+    ['present', 'partial'].includes(row.status) &&
+    row.payableMinutes < (row.requiredMinutes ?? 540)
+  ) {
+    flags.add('short');
+  }
+  if (row.requiresReview) flags.add('review');
+  if (row.status === 'absent') flags.add('lop');
+  if (row.status === 'pending_regularisation') flags.add('pending');
+  if (row.finalSource === 'hr_override') flags.add('overridden');
+  return flags;
+}
+
+/** The value a row has for a people filter. */
+export function personValue(
+  row: Pick<
+    AttendanceDetailsRow,
+    'departmentName' | 'locationName' | 'designation' | 'employmentType' | 'reportingManagerName'
+  >,
+  key: 'departments' | 'locations' | 'designations' | 'employmentTypes' | 'managers',
+): string {
+  const value = {
+    departments: row.departmentName,
+    locations: row.locationName,
+    designations: row.designation,
+    employmentTypes: row.employmentType,
+    managers: row.reportingManagerName,
+  }[key];
+  return value || NO_VALUE;
+}
+
+const personFilterKeys = [
+  'departments',
+  'locations',
+  'designations',
+  'employmentTypes',
+  'managers',
+] as const;
+
+/** Whether a person (or a row's person) matches the people filters. */
+export function matchesPeopleFilters(
+  person: Parameters<typeof personValue>[0],
+  filters: Pick<AttendanceFilters, (typeof personFilterKeys)[number]>,
+): boolean {
+  return personFilterKeys.every((key) => {
+    const wanted = filters[key];
+    return !wanted?.length || wanted.includes(personValue(person, key));
+  });
 }
 
 /* ------------------------------------------------------------ formatting */
@@ -325,8 +422,265 @@ export function filterRowsExceptStatus(
     (row) =>
       matchesSource(row, filters.source) &&
       matchesWorkMode(row, filters.workMode) &&
-      matchesSearch(row, term),
+      matchesSearch(row, term) &&
+      matchesPeopleFilters(row, filters) &&
+      (!filters.shifts?.length || filters.shifts.includes(row.workContext.shiftName || NO_VALUE)) &&
+      (!filters.flags?.length ||
+        (() => {
+          const flags = rowFlags(row);
+          return filters.flags.some((flag) => flags.has(flag));
+        })()),
   );
+}
+
+/* ------------------------------------------------------------- date range */
+
+export const rangePresets = [
+  'today',
+  'yesterday',
+  'this_week',
+  'last_week',
+  'this_month',
+  'last_month',
+] as const;
+export type RangePreset = (typeof rangePresets)[number];
+export const rangePresetLabels: Record<RangePreset, string> = {
+  today: 'Today',
+  yesterday: 'Yesterday',
+  this_week: 'This week',
+  last_week: 'Last week',
+  this_month: 'This month',
+  last_month: 'Last month',
+};
+
+export function shiftDate(date: string, days: number): string {
+  const value = new Date(`${date}T00:00:00.000Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+/** Today's work date in India (the workday starts at 07:00). */
+export function todayWorkDate(now = new Date()): string {
+  return new Date(now.getTime() + (330 - 420) * 60_000).toISOString().slice(0, 10);
+}
+
+function monthEnd(date: string): string {
+  const value = new Date(`${date.slice(0, 7)}-01T00:00:00.000Z`);
+  value.setUTCMonth(value.getUTCMonth() + 1, 0);
+  return value.toISOString().slice(0, 10);
+}
+
+/** From–to work dates of a preset (weeks start on Monday). */
+export function presetRange(preset: RangePreset, today: string): { from: string; to: string } {
+  const weekday = new Date(`${today}T00:00:00.000Z`).getUTCDay() || 7;
+  const monday = shiftDate(today, 1 - weekday);
+  switch (preset) {
+    case 'today':
+      return { from: today, to: today };
+    case 'yesterday':
+      return { from: shiftDate(today, -1), to: shiftDate(today, -1) };
+    case 'this_week':
+      return { from: monday, to: today };
+    case 'last_week':
+      return { from: shiftDate(monday, -7), to: shiftDate(monday, -1) };
+    case 'this_month':
+      return { from: `${today.slice(0, 7)}-01`, to: today };
+    case 'last_month': {
+      const lastDay = shiftDate(`${today.slice(0, 7)}-01`, -1);
+      return { from: `${lastDay.slice(0, 7)}-01`, to: lastDay };
+    }
+  }
+}
+
+/** The whole month of a YYYY-MM. */
+export function monthRange(month: string): { from: string; to: string } {
+  return { from: `${month}-01`, to: monthEnd(`${month}-01`) };
+}
+
+/** Every date from–to (inclusive). */
+export function datesBetween(from: string, to: string): string[] {
+  const dates: string[] = [];
+  for (let date = from; date <= to && dates.length < 400; date = shiftDate(date, 1)) {
+    dates.push(date);
+  }
+  return dates;
+}
+
+export function isWeekend(date: string): boolean {
+  const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+  return weekday === 0 || weekday === 6;
+}
+
+/* ------------------------------------------------------------ muster grid */
+
+export type MusterCode = 'P' | 'HD' | 'PT' | 'LOP' | 'L' | 'H' | 'WO' | 'PR' | '';
+export const musterCodeLabels: Record<Exclude<MusterCode, ''>, string> = {
+  P: 'Present',
+  HD: 'Half day',
+  PT: 'Partial (incomplete or short)',
+  LOP: 'LOP (no attendance)',
+  L: 'Leave',
+  H: 'Holiday',
+  WO: 'Week off',
+  PR: 'Waiting for a regularisation',
+};
+
+/** The code shown for a day; days without a row are week offs or blank. */
+export function musterCode(row: AttendanceDetailsRow | undefined, date: string): MusterCode {
+  if (!row) return isWeekend(date) ? 'WO' : '';
+  if (row.override) {
+    return row.override.status === 'present'
+      ? 'P'
+      : row.override.status === 'half_day'
+        ? 'HD'
+        : 'LOP';
+  }
+  switch (row.status) {
+    case 'present':
+      return 'P';
+    case 'partial':
+      return 'PT';
+    case 'absent':
+      return 'LOP';
+    case 'leave':
+      return 'L';
+    case 'holiday':
+      return 'H';
+    case 'weekend':
+      return hasEvidence(row) ? 'P' : 'WO';
+    case 'pending_regularisation':
+      return 'PR';
+  }
+}
+
+export interface MusterPerson {
+  id: string;
+  employeeCode: string;
+  displayName: string;
+  departmentName: string | null;
+  locationName?: string | null;
+  designation?: string | null;
+  employmentType?: string | null;
+  reportingManagerName?: string | null;
+}
+
+export interface MusterTotals {
+  present: number;
+  partial: number;
+  lop: number;
+  leave: number;
+  holidays: number;
+  weekOffs: number;
+  pending: number;
+  late: number;
+  payableMinutes: number;
+}
+
+export interface MusterLine {
+  person: MusterPerson;
+  cells: Array<{ date: string; code: MusterCode; row?: AttendanceDetailsRow }>;
+  totals: MusterTotals;
+}
+
+/** One line per person with a code per date and the totals payroll needs. */
+export function buildMuster(
+  people: readonly MusterPerson[],
+  rows: readonly AttendanceDetailsRow[],
+  dates: readonly string[],
+): MusterLine[] {
+  const byPerson = new Map<string, Map<string, AttendanceDetailsRow>>();
+  const known = new Map(people.map((person) => [person.id, person]));
+  for (const row of rows) {
+    const days = byPerson.get(row.employeeId) ?? new Map<string, AttendanceDetailsRow>();
+    days.set(row.workDate, row);
+    byPerson.set(row.employeeId, days);
+    if (!known.has(row.employeeId)) {
+      known.set(row.employeeId, {
+        id: row.employeeId,
+        employeeCode: row.employeeCode,
+        displayName: row.employeeDisplayName,
+        departmentName: row.departmentName,
+        locationName: row.locationName ?? null,
+        designation: row.designation ?? null,
+      });
+    }
+  }
+  return [...known.values()]
+    .sort((left, right) => left.displayName.localeCompare(right.displayName))
+    .map((person) => {
+      const days = byPerson.get(person.id);
+      const totals: MusterTotals = {
+        present: 0,
+        partial: 0,
+        lop: 0,
+        leave: 0,
+        holidays: 0,
+        weekOffs: 0,
+        pending: 0,
+        late: 0,
+        payableMinutes: 0,
+      };
+      const cells = dates.map((date) => {
+        const row = days?.get(date);
+        const code = musterCode(row, date);
+        if (code === 'P') totals.present += 1;
+        if (code === 'HD') {
+          totals.present += 0.5;
+          totals.lop += 0.5;
+        }
+        if (code === 'PT') totals.partial += 1;
+        if (code === 'LOP') totals.lop += 1;
+        if (code === 'L') totals.leave += row?.status === 'leave' ? 1 : 0;
+        if (code === 'H') totals.holidays += 1;
+        if (code === 'WO') totals.weekOffs += 1;
+        if (code === 'PR') totals.pending += 1;
+        if (row && (row.lateMinutes ?? 0) > LATE_GRACE_MINUTES) totals.late += 1;
+        totals.payableMinutes += row?.payableMinutes ?? 0;
+        return { date, code, ...(row ? { row } : {}) };
+      });
+      return { person, cells, totals };
+    });
+}
+
+/** The monthly grid as a spreadsheet: one row per person, a column per day, then totals. */
+export function buildMusterExport(
+  lines: readonly MusterLine[],
+  dates: readonly string[],
+): { headers: string[]; rows: CsvValue[][] } {
+  return {
+    headers: [
+      'Emp ID',
+      'Employee',
+      'Department',
+      'Location',
+      ...dates,
+      'Present',
+      'Partial',
+      'LOP',
+      'Leave',
+      'Holidays',
+      'Week offs',
+      'Waiting',
+      'Late days',
+      'Payable hours',
+    ],
+    rows: lines.map((line) => [
+      line.person.employeeCode,
+      line.person.displayName,
+      line.person.departmentName ?? '',
+      line.person.locationName ?? '',
+      ...line.cells.map((cell) => cell.code),
+      line.totals.present,
+      line.totals.partial,
+      line.totals.lop,
+      line.totals.leave,
+      line.totals.holidays,
+      line.totals.weekOffs,
+      line.totals.pending,
+      line.totals.late,
+      Math.round((line.totals.payableMinutes / 60) * 100) / 100,
+    ]),
+  };
 }
 
 export function countByStatus(

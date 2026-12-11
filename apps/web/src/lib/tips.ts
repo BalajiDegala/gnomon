@@ -201,7 +201,7 @@ const tipsQueryKey = ['tips-settings'];
 export function useTipsSettings() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
-  const canManage = user?.permissions.includes('policy:manage') ?? false;
+  const canManage = user?.permissions.includes('settings:communication') ?? false;
   const query = useQuery({
     queryKey: tipsQueryKey,
     queryFn: () => request<{ tips: TipsSettings }>('/api/v1/tips'),

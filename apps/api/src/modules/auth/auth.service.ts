@@ -5,6 +5,7 @@ import { jwtVerify, SignJWT } from 'jose';
 import { env } from '../../config/env.js';
 import { HttpError } from '../../middleware/errors.js';
 import { Employee } from '../employees/employee.model.js';
+import { ruleGrantsFor } from '../roles/access-rules.service.js';
 import { Role, RoleAssignment } from '../roles/role.model.js';
 import { activeLdapSettings, authenticateWithLdap } from '../settings/ldap.service.js';
 import { resolveLdapAccount } from './ldap-accounts.service.js';
@@ -181,6 +182,30 @@ export async function buildAuthUser(user: UserRecord): Promise<AuthUser> {
       permissions.add(permission);
     }
   }
+  // Roles from the automatic rules (Employee for everyone, approvers...).
+  const ruleGrants = await ruleGrantsFor(employee);
+  for (const ruleGrant of ruleGrants) {
+    for (const permission of ruleGrant.permissions) permissions.add(permission);
+  }
+  const assignedGrants: AuthUser['grants'] = assignments.flatMap((assignment) => {
+    const role = roleById.get(String(assignment.roleId));
+    if (!role) return [];
+    return [
+      {
+        roleCode: role.code,
+        permissions: role.permissions,
+        scope: {
+          type: assignment.scopeType,
+          ids: assignment.scopeIds.map(String),
+          ...(assignment.conditions?.length ? { conditions: assignment.conditions } : {}),
+        },
+      },
+    ];
+  });
+  const grants = [
+    ...assignedGrants,
+    ...ruleGrants.map(({ reason: _reason, ruleId: _ruleId, ...rest }) => rest),
+  ];
 
   return {
     id: String(user._id),
@@ -189,24 +214,8 @@ export async function buildAuthUser(user: UserRecord): Promise<AuthUser> {
     displayName: `${employee.firstName} ${employee.lastName}`.trim(),
     email: user.email,
     permissions: [...permissions],
-    scopes: assignments.map((assignment) => ({
-      type: assignment.scopeType,
-      ids: assignment.scopeIds.map(String),
-    })),
-    grants: assignments.flatMap((assignment) => {
-      const role = roleById.get(String(assignment.roleId));
-      if (!role) return [];
-      return [
-        {
-          roleCode: role.code,
-          permissions: role.permissions,
-          scope: {
-            type: assignment.scopeType,
-            ids: assignment.scopeIds.map(String),
-          },
-        },
-      ];
-    }),
+    scopes: grants.map((grant) => ({ type: grant.scope.type, ids: grant.scope.ids })),
+    grants,
   };
 }
 

@@ -2,6 +2,7 @@ import type { Logger } from 'pino';
 
 import { syncDirectory } from '../auth/ldap-accounts.service.js';
 import { indiaDate, runDailyLeaveMaintenance } from '../leave-policy/leave-policy.service.js';
+import { runDailyOvertime } from '../overtime/overtime.service.js';
 import { storedLdapSettings } from '../settings/ldap.service.js';
 import { recordEvent } from '../system-events/system-event.service.js';
 import { claimJobRun, finishJobRun } from './job-run.model.js';
@@ -11,6 +12,8 @@ const IST_OFFSET_MS = 330 * 60_000;
 /** Leave housekeeping runs from 00:30 India time, the directory sync from 02:00. */
 const LEAVE_FROM_MINUTE = 30;
 const LDAP_FROM_MINUTE = 120;
+/** Long days are counted after the 07:00 workday boundary has closed the previous day. */
+const OVERTIME_FROM_MINUTE = 450;
 
 function indiaMinuteOfDay(now: Date): number {
   const india = new Date(now.getTime() + IST_OFFSET_MS);
@@ -42,7 +45,7 @@ async function runOnce(job: string, now: Date, logger: Logger, work: () => Promi
 /**
  * Checks every 15 minutes and runs each daily job once per India date (across
  * all API replicas): leave housekeeping (probation, comp off expiry, monthly
- * credit, year end) and, when switched on, the directory sync.
+ * credit, year end), counting long days for overtime and, when switched on, the directory sync.
  */
 export function startDailyMaintenanceScheduler(logger: Logger): () => void {
   let running = false;
@@ -54,6 +57,9 @@ export function startDailyMaintenanceScheduler(logger: Logger): () => void {
       const minute = indiaMinuteOfDay(now);
       if (minute >= LEAVE_FROM_MINUTE) {
         await runOnce('daily-leave', now, logger, () => runDailyLeaveMaintenance(now));
+      }
+      if (minute >= OVERTIME_FROM_MINUTE) {
+        await runOnce('daily-overtime', now, logger, () => runDailyOvertime(now));
       }
       if (minute >= LDAP_FROM_MINUTE) {
         const settings = await storedLdapSettings();

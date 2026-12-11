@@ -73,6 +73,19 @@ const employee: HelpGuide = {
       ],
     },
     {
+      id: 'extra-hours',
+      title: 'Extra hours and comp off',
+      body: [
+        'Long days appear in **Catch-up → Extra hours**. With a 9-hour normal day: **14 h** earns ½ day of comp off, **16 h** a full day, **21 h** 1½ days and **24 h** 2 days (HR can change these). Days off, holidays and late starts count the same way: only the hours matter.',
+        [
+          'Press **Request comp off**: it goes to the same approvers as your leave. Once approved, it is added to your comp-off balance.',
+          'If you worked through 07:00 without stopping, the hours left after the last step **carry forward to the next day only**. If that day is short, they fill it, and the button becomes **Send comp off & carry-forward**, which also sends the regularisation for you.',
+          'If the next day already has a full normal day, the carried hours are dropped.',
+          'A day still waiting for an answer about an automatic 07:00 stop, or on a regularisation, appears here once that is settled.',
+        ],
+      ],
+    },
+    {
       id: 'regularisation',
       title: 'Regularisation (attendance corrections)',
       body: [
@@ -147,6 +160,14 @@ const manager: HelpGuide = {
       ],
     },
     {
+      id: 'comp-off',
+      title: 'Approving comp off',
+      body: [
+        '**Comp off approvals** lists comp off people requested for long days. It follows the same route as their leave: Approver 1, then the Approver 2 pool when the department uses two stages. Each row shows the hours worked and any carry-forward.',
+        'Carry-forward hours arrive as a regularisation (marked **Carry-forward** in the reason) and are approved like any other regularisation.',
+      ],
+    },
+    {
       id: 'regularisations',
       title: 'Approving regularisations',
       body: [
@@ -202,15 +223,27 @@ const admin: HelpGuide = {
           'Check the employee code, name, real email, department, status and reporting manager.',
           'A System Administrator opens **Administration → Access & roles**, finds the person and creates an account with a temporary password (12+ characters). Share it privately.',
           'New accounts get the Employee role. Add Manager, HR, Attendance or Admin roles only when needed, and check the scope — it decides whom they can manage.',
+          'Tick **Count attendance (LOP)** once the person is confirmed. Until it is ticked Gnomon creates no LOP for them; you can tick it later in **Edit**, choose the first day to count (up to 92 days back), or tick several people and use **Change… → Start counting attendance (LOP)**.',
         ],
         'With LDAP turned on, people can sign in with their domain login instead; an account is created on first sign-in.',
+      ],
+    },
+    {
+      id: 'attendance-review',
+      title: 'Reviewing attendance (Attendance details)',
+      body: [
+        'Choose the dates at the top: **Today**, **Yesterday**, **This week**, **Last week**, **This month**, **Last month**, a whole month, or any **From – To** up to 92 days. Every filter is kept in the address, so you can bookmark or share a view.',
+        'Narrow it with **Department**, **Location**, **Designation**, **Employment**, **Manager** and **Shift** (several at once), and **Issues**: Late in or Early out (over 15 minutes), Short hours, Needs review, LOP, Waiting for a request, Corrected by HR.',
+        '**Muster** shows one line per person and a code per day — **P** present, **½** half day, **PT** partial, **LOP**, **L** leave, **H** holiday, **WO** week off, **PR** waiting for a regularisation — with totals (present, LOP, leave, late days, payable hours). **Export muster** downloads it for payroll.',
+        'Click a row or a muster cell to see the day: every punch, website session, leave and regularisation. With the **Correct attendance** permission (HR and Attendance admins) you can mark it **Present**, **Half day** or **LOP** with a reason; the correction is recorded with your name, keeps through new punches, and can be undone.',
+        '**Remind** (on a day, or for every past LOP / needs-review day shown) sends the person a notification and an email asking them to explain the day in Catch-up. A day is reminded at most once a day.',
       ],
     },
     {
       id: 'remove-person',
       title: 'When someone leaves',
       body: [
-        'Reassign any requests waiting on them, disable their account in **Access & roles**, and mark the profile **inactive** in **People**. History is kept.',
+        'Reassign any requests waiting on them and mark the profile **Inactive** in **People** (or tick several people and use **Change… → Set Inactive**). Their login stops working, no LOP is created from that day, and they disappear from **Attendance details** unless you switch on **Include inactive**. History is kept, and **Change… → Activate** brings them back with their login.',
         '**Delete** in People is only for profiles created by mistake: it is refused once a person has attendance, timesheets, leave or corrections, or approves for others.',
       ],
     },
@@ -222,7 +255,9 @@ const admin: HelpGuide = {
         [
           'Always press **Preview changes** first. Exclude service, test or shared accounts with **Exclude**, or list them under **Accounts to ignore** (a login name or a whole OU).',
           'If a run would disable more than 10% of accounts at once, nobody is disabled and admins are notified — check the base DN and filter.',
-          'AD has no departments, so set the department, employment type and joining date of people added by the sync in **People** (or through the users CSV).',
+          'People added by the sync start with **Attendance (LOP): Not counted**, so unwanted AD accounts never collect LOP. Admins get a notification (and an email, with **Email admins about directory changes** on) listing them; the link opens People filtered to them. Check their department and location, then tick **Count attendance (LOP)** — or deactivate the accounts you do not want.',
+          'Admins are also told (in Gnomon and by email) when the sync disables or re-enables people, stops a mass deactivation, or cannot read the directory.',
+          'AD department names may not match yours. Set the department, employment type and joining date of people added by the sync in **People** (or through the users CSV), or merge AD spellings into your departments in **Departments & approvers → Merge…**.',
         ],
       ],
     },
@@ -247,6 +282,15 @@ const admin: HelpGuide = {
       title: 'Employee directory and approval routes',
       body: [
         'Import the user directory in **Administration → Users CSV import** first and review it, then check **Departments & approvers** (where approvals.csv can also be imported). Resolve missing or ambiguous approver names before you finish.',
+        [
+          'Everyone follows their **department’s approvers** unless they have their own. The **Approver 1** and **Approver 2** columns on **People** show who applies and where it comes from: **Dept**, **CSV** (the users CSV named someone else) or **Manual** (set on the People page). A lock means **Keep as it is**.',
+          'To change people: tick them on **People → Approvers…** and set approvers by hand, go back to the department, or keep them as they are.',
+          'Changing a department’s approvers moves only the people who follow the department. People with their own approvers keep them.',
+          'A users CSV row without approvers puts that person back on the department, unless they are kept as they are.',
+          'Approver 1 is always the person’s **reporting manager**, so timecard, regularisation and team views follow the same person as leave.',
+          'To create a department use **Departments & approvers → Add department**, then choose its approvers and put people in it from **People → Edit → Department** (only existing departments can be chosen). **Rename** moves everyone, and any access rules naming it, to the new name; **Merge…** moves everyone into another department; **Remove** works once nobody is in it.',
+          'A person’s **location** is set on **People**: **Edit → Location**, or tick several and use **Change… → Set location**.',
+        ],
       ],
     },
     {
@@ -279,6 +323,8 @@ const admin: HelpGuide = {
           '**Communication → Email (SMTP)** — outgoing mail settings; send a test email to check them.',
           '**People & access → Directory** — server (use ldaps:// on port 636), base DN, service account and search filter. Use **Test** before saving.',
           '**Communication → Tips** — the hints shown to employees.',
+          '**Time & attendance → Overtime settings** — normal day (8 or 9 h), comp-off steps, carry-forward, whether comp off needs approval, and what admins may do: grant without a request, change the amount, or grant everything automatically.',
+          '**Time & attendance → Overtime & comp off** — every long day for the people you look after, including days nobody requested. Filter by dates, status, department or person; tick rows to **Grant**, **Adjust** or **Reject**; **Export to Excel** downloads the list.',
           '**System → Settings export / import** — save these settings to a JSON file or load them from one.',
         ],
       ],

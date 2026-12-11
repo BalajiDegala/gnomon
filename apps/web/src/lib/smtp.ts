@@ -12,7 +12,7 @@ const queryKey = ['administration', 'smtp'];
 export function useSmtpSettings() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
-  const canManage = user?.permissions.includes('policy:manage') ?? false;
+  const canManage = user?.permissions.includes('settings:communication') ?? false;
   const query = useQuery({
     queryKey,
     queryFn: () => request<SmtpResponse>('/api/v1/administration/smtp'),

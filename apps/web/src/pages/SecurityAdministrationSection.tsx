@@ -1,4 +1,10 @@
-import type { RoleCode, ScopeType, SecurityEmployeeAccessDto } from '@gnomon/shared';
+import type {
+  AccessCondition,
+  AccessOption,
+  RoleCode,
+  ScopeType,
+  SecurityEmployeeAccessDto,
+} from '@gnomon/shared';
 import {
   Alert,
   Box,
@@ -37,6 +43,12 @@ import {
 import { FilterBar } from '../components/data-view/FilterBar';
 import { PageTabs, type PageTab } from '../components/data-view/PageTabs';
 import { useAuth } from '../lib/auth';
+import {
+  completeConditions,
+  ConditionsEditor,
+  describeConditions,
+} from '../components/access/ConditionsEditor';
+import { useAccessCatalog } from '../lib/access';
 import { useSecurityAdministration } from '../lib/security';
 import { parseEnumValue, parseShortSearch, useUrlQueryState } from '../lib/url-query-state';
 
@@ -49,6 +61,16 @@ const accessSortKeys = ['employee', 'account', 'roles', 'last_login'] as const;
 const sortDirections = ['asc', 'desc'] as const;
 const pageSizes = [10, 25, 50, 100] as const;
 
+const scopeNames: Record<ScopeType, string> = {
+  self: 'Only themself',
+  direct_reports: 'Their direct reports',
+  show: 'Shows',
+  department: 'Departments',
+  location: 'Locations',
+  company: 'Everyone',
+  attributes: 'People where…',
+};
+
 const defaultScopes: Record<RoleCode, ScopeType> = {
   EMPLOYEE: 'self',
   REPORTING_MANAGER: 'direct_reports',
@@ -59,15 +81,26 @@ const defaultScopes: Record<RoleCode, ScopeType> = {
   SYSTEM_ADMIN: 'company',
 };
 
-const scopeChoices: Record<RoleCode, ScopeType[]> = {
+const systemScopeChoices: Record<RoleCode, ScopeType[]> = {
   EMPLOYEE: ['self'],
-  REPORTING_MANAGER: ['direct_reports', 'company'],
-  LEAVE_APPROVER: ['self'],
+  REPORTING_MANAGER: ['direct_reports', 'attributes', 'company'],
+  LEAVE_APPROVER: ['self', 'attributes', 'company'],
   SHOW_MANAGER: ['show', 'company'],
-  HR: ['company'],
-  ATTENDANCE_ADMIN: ['company'],
+  HR: ['attributes', 'company'],
+  ATTENDANCE_ADMIN: ['attributes', 'company'],
   SYSTEM_ADMIN: ['company'],
 };
+
+/** Custom roles can be given for themself, their team, everyone or people matching conditions. */
+function scopeChoices(roleCode: string): ScopeType[] {
+  return (
+    systemScopeChoices[roleCode as RoleCode] ?? ['self', 'direct_reports', 'attributes', 'company']
+  );
+}
+
+function defaultScopeFor(roleCode: string): ScopeType {
+  return defaultScopes[roleCode as RoleCode] ?? 'attributes';
+}
 
 function parseAccessTab(value: string): AccessTab | null {
   return parseEnumValue(value, accessTabs);
@@ -157,7 +190,9 @@ export function SecurityAdministrationSection() {
   );
   const [detailTab, setDetailTab] = useState<DetailTab>('account');
   const [temporaryPassword, setTemporaryPassword] = useState('');
-  const [roleCode, setRoleCode] = useState<RoleCode>('EMPLOYEE');
+  const [roleCode, setRoleCode] = useState<string>('EMPLOYEE');
+  const [conditions, setConditions] = useState<AccessCondition[]>([]);
+  const access = useAccessCatalog();
   const [scopeType, setScopeType] = useState<ScopeType>('self');
   const [scopeIds, setScopeIds] = useState<string[]>([]);
   const [success, setSuccess] = useState('');
@@ -236,6 +271,7 @@ export function SecurityAdministrationSection() {
     setRoleCode('EMPLOYEE');
     setScopeType('self');
     setScopeIds([]);
+    setConditions([]);
     setSuccess('');
   };
 
@@ -246,10 +282,11 @@ export function SecurityAdministrationSection() {
     setSuccess('');
   };
 
-  const chooseRole = (value: RoleCode) => {
+  const chooseRole = (value: string) => {
     setRoleCode(value);
-    setScopeType(defaultScopes[value]);
+    setScopeType(defaultScopeFor(value));
     setScopeIds([]);
+    setConditions([]);
   };
 
   const provision = async (event: FormEvent) => {
@@ -271,7 +308,12 @@ export function SecurityAdministrationSection() {
     event.preventDefault();
     if (!selectedEmployee?.account) return;
     try {
-      await security.assignRole(selectedEmployee.account.userId, { roleCode, scopeType, scopeIds });
+      await security.assignRole(selectedEmployee.account.userId, {
+        roleCode,
+        scopeType,
+        scopeIds,
+        conditions: scopeType === 'attributes' ? completeConditions(conditions) : [],
+      });
       setSuccess(`${roleCode.replaceAll('_', ' ')} access was assigned.`);
     } catch {
       // Mutation errors are displayed in the drawer.
@@ -588,6 +630,9 @@ export function SecurityAdministrationSection() {
                 roleCode={roleCode}
                 scopeType={scopeType}
                 scopeIds={scopeIds}
+                conditions={conditions}
+                attributeOptions={access.catalog?.attributeOptions ?? {}}
+                onConditionsChange={setConditions}
                 scopeOptions={scopeOptions}
                 isUpdating={security.isUpdating}
                 onRoleChange={chooseRole}
@@ -705,6 +750,9 @@ function RolesPanel({
   roleCode,
   scopeType,
   scopeIds,
+  conditions,
+  attributeOptions,
+  onConditionsChange,
   scopeOptions,
   isUpdating,
   onRoleChange,
@@ -716,12 +764,15 @@ function RolesPanel({
   employee: SecurityEmployeeAccessDto;
   directory: NonNullable<ReturnType<typeof useSecurityAdministration>['directory']>;
   currentUserId?: string;
-  roleCode: RoleCode;
+  roleCode: string;
   scopeType: ScopeType;
   scopeIds: string[];
+  conditions: AccessCondition[];
+  attributeOptions: Record<string, AccessOption[]>;
+  onConditionsChange: (value: AccessCondition[]) => void;
   scopeOptions: Array<{ id: string; code: string; name: string }>;
   isUpdating: boolean;
-  onRoleChange: (value: RoleCode) => void;
+  onRoleChange: (value: string) => void;
   onScopeTypeChange: (value: ScopeType) => void;
   onScopeIdsChange: (value: string[]) => void;
   onAssign: (event: FormEvent) => void;
@@ -761,8 +812,10 @@ function RolesPanel({
                   {assignment.roleName}
                 </Typography>
                 <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
-                  {assignment.scopeType.replaceAll('_', ' ')}
-                  {assignment.scopeIds.length
+                  {assignment.scopeType === 'attributes'
+                    ? describeConditions(assignment.conditions ?? [], attributeOptions)
+                    : scopeNames[assignment.scopeType]}
+                  {assignment.scopeType !== 'attributes' && assignment.scopeIds.length
                     ? ` | ${scopeLabels(assignment.scopeIds, directory)}`
                     : ''}
                 </Typography>
@@ -806,7 +859,7 @@ function RolesPanel({
             labelId="security-role-label"
             label="Role"
             value={roleCode}
-            onChange={(event) => onRoleChange(event.target.value as RoleCode)}
+            onChange={(event) => onRoleChange(event.target.value)}
           >
             {directory.roles.map((role) => (
               <MenuItem key={role.code} value={role.code}>
@@ -823,9 +876,9 @@ function RolesPanel({
             value={scopeType}
             onChange={(event) => onScopeTypeChange(event.target.value as ScopeType)}
           >
-            {scopeChoices[roleCode].map((scope) => (
+            {scopeChoices(roleCode).map((scope) => (
               <MenuItem key={scope} value={scope}>
-                {scope.replaceAll('_', ' ')}
+                {scopeNames[scope]}
               </MenuItem>
             ))}
           </Select>
@@ -854,11 +907,24 @@ function RolesPanel({
             </Select>
           </FormControl>
         )}
+        {scopeType === 'attributes' && (
+          <ConditionsEditor
+            label="Only for people where"
+            emptyText="Add at least one condition."
+            value={conditions}
+            options={attributeOptions}
+            onChange={onConditionsChange}
+          />
+        )}
         <Button
           type="submit"
           variant="contained"
           startIcon={<ShieldCheck size={16} />}
-          disabled={isUpdating || (scopeType === 'show' && scopeIds.length === 0)}
+          disabled={
+            isUpdating ||
+            (scopeType === 'show' && scopeIds.length === 0) ||
+            (scopeType === 'attributes' && completeConditions(conditions).length === 0)
+          }
         >
           Assign role
         </Button>

@@ -9,6 +9,7 @@ import {
   type ShiftRequest,
   type SitePreferencesSectionResult,
 } from '@gnomon/shared';
+import { syncReportingManagers } from '../employees/approvers.service.js';
 import { Types } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
@@ -23,6 +24,7 @@ import { updateLdapSettings, updateLdapSync } from './ldap.service.js';
 import { SmtpSettings } from './smtp-settings.model.js';
 import { updateSmtpSettings } from './smtp.service.js';
 import { TipsSettings } from './tips-settings.model.js';
+import { readOvertimeSettings, updateOvertimeSettings } from '../overtime/overtime.service.js';
 
 type Smtp = NonNullable<SitePreferencesFile['smtp']>;
 type Ldap = NonNullable<SitePreferencesFile['ldap']>;
@@ -100,12 +102,13 @@ async function codesById(ids: Types.ObjectId[]): Promise<Map<string, string>> {
 
 /** Every site preference as one JSON document, without passwords. */
 export async function exportSitePreferences(): Promise<SitePreferencesFile> {
-  const [shifts, smtp, ldap, tips, policies] = await Promise.all([
+  const [shifts, smtp, ldap, tips, policies, overtime] = await Promise.all([
     listShifts(),
     currentSmtp(),
     currentLdap(),
     currentTips(),
     DepartmentApprovalPolicy.find().sort({ departmentName: 1 }).lean().exec(),
+    readOvertimeSettings(),
   ]);
   const codes = await codesById(
     policies.flatMap((policy) => [
@@ -128,6 +131,7 @@ export async function exportSitePreferences(): Promise<SitePreferencesFile> {
     ldap: ldap?.ldap ?? null,
     ldapSync: ldap?.sync ?? null,
     tips,
+    overtime,
     departmentApprovals: policies.map((policy) => ({
       departmentName: policy.departmentName,
       approvalSteps: policy.approvalSteps,
@@ -347,6 +351,30 @@ async function importTips(
   return result;
 }
 
+async function importOvertime(
+  user: AuthUser,
+  overtime: NonNullable<SitePreferencesFile['overtime']>,
+  apply: boolean,
+): Promise<SitePreferencesSectionResult> {
+  if (!user.permissions.includes('overtime:manage')) {
+    throw new HttpError(403, 'Overtime settings need the Manage overtime permission', 'FORBIDDEN');
+  }
+  const before = await readOvertimeSettings();
+  const result: SitePreferencesSectionResult = {
+    section: 'overtime',
+    changes: [],
+    unchanged: 0,
+    warnings: [],
+  };
+  if (same(before, overtime)) {
+    result.unchanged = 1;
+    return result;
+  }
+  if (apply) await updateOvertimeSettings(overtime, user);
+  result.changes.push(`Update ${changedFields(before, overtime).join(', ')}`);
+  return result;
+}
+
 async function importDepartmentApprovals(
   user: AuthUser,
   rows: NonNullable<SitePreferencesFile['departmentApprovals']>,
@@ -483,5 +511,9 @@ export async function importSitePreferences(
       importDepartmentApprovals(user, file.departmentApprovals!, apply),
     );
   }
+  if (wanted.has('overtime') && file.overtime) {
+    await run('overtime', () => importOvertime(user, file.overtime!, apply));
+  }
+  if (apply && wanted.has('departmentApprovals')) await syncReportingManagers();
   return { dryRun, sections: results };
 }

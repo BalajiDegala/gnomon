@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { AttendanceDetailsDtoSchema, WorkforceReportQuerySchema } from './reporting.js';
+import {
+  AttendanceDetailsDtoSchema,
+  AttendanceDetailsQuerySchema,
+  AttendanceOverrideRequestSchema,
+  MAX_ATTENDANCE_RANGE_DAYS,
+  WorkforceReportQuerySchema,
+} from './reporting.js';
 
 describe('reporting contracts', () => {
   it('accepts an ordered date range', () => {
@@ -54,5 +60,39 @@ describe('reporting contracts', () => {
     });
 
     expect(result.success).toBe(true);
+  });
+});
+
+describe('attendance details query', () => {
+  it('accepts a month or a range of up to the limit', () => {
+    expect(AttendanceDetailsQuerySchema.parse({ month: '2026-11' }).includeInactive).toBe(false);
+    expect(
+      AttendanceDetailsQuerySchema.parse({
+        dateFrom: '2026-09-01',
+        dateTo: '2026-12-01',
+        includeInactive: 'true',
+      }),
+    ).toMatchObject({ dateFrom: '2026-09-01', includeInactive: true });
+    expect(MAX_ATTENDANCE_RANGE_DAYS).toBe(92);
+  });
+
+  it('refuses half ranges, reversed ranges and ranges that are too long', () => {
+    expect(AttendanceDetailsQuerySchema.safeParse({ dateFrom: '2026-11-01' }).success).toBe(false);
+    expect(
+      AttendanceDetailsQuerySchema.safeParse({ dateFrom: '2026-11-10', dateTo: '2026-11-01' })
+        .success,
+    ).toBe(false);
+    expect(
+      AttendanceDetailsQuerySchema.safeParse({ dateFrom: '2026-01-01', dateTo: '2026-04-30' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('needs a reason for a correction', () => {
+    const base = { employeeId: 'a'.repeat(24), workDate: '2026-11-03', status: 'present' };
+    expect(AttendanceOverrideRequestSchema.safeParse({ ...base, reason: ' ' }).success).toBe(false);
+    expect(
+      AttendanceOverrideRequestSchema.safeParse({ ...base, reason: 'Device down' }).success,
+    ).toBe(true);
   });
 });

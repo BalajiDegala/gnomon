@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildAttendanceExport,
+  buildMuster,
+  buildMusterExport,
   countByStatus,
+  datesBetween,
+  NO_VALUE,
+  presetRange,
+  rowFlags,
   filterRowsExceptStatus as filterRows,
   groupFor,
   workModeShortLabel,
@@ -161,5 +167,109 @@ describe('attendance view', () => {
     expect(filterRows([mixed], { ...base, workMode: 'undeclared' })).toHaveLength(0);
     expect(groupFor(mixed, 'workMode').label).toBe('Office and home (WFO → WFH)');
     expect(buildAttendanceExport([mixed], ['workMode'], 'none').rows[0]).toEqual(['WFO → WFH']);
+  });
+});
+
+describe('attendance review helpers', () => {
+  const base = { search: '', workMode: 'all', source: 'all' } as const;
+
+  it('flags late, early, short, LOP and corrected days', () => {
+    const late = row({
+      id: 'l',
+      status: 'partial',
+      lateMinutes: 40,
+      earlyMinutes: 5,
+      payableMinutes: 400,
+      requiredMinutes: 540,
+      biometric: {
+        status: 'complete',
+        firstAt: null,
+        lastAt: null,
+        workedMinutes: 400,
+        eventCount: 2,
+      },
+    });
+    expect([...rowFlags(late)].sort()).toEqual(['late', 'short']);
+    expect([...rowFlags(row({ id: 'a' }))]).toEqual(['lop']);
+    const corrected = row({ id: 'c', status: 'present', finalSource: 'hr_override' });
+    expect(rowFlags(corrected).has('overridden')).toBe(true);
+    expect(filterRowsExceptStatus([late, corrected], { ...base, flags: ['late'] })).toEqual([late]);
+  });
+
+  it('filters by people values, with "none" for missing ones', () => {
+    const studio = row({ id: 's', locationName: 'Studio', designation: 'Artist' });
+    const nowhere = row({ id: 'n', locationName: null });
+    expect(filterRowsExceptStatus([studio, nowhere], { ...base, locations: ['Studio'] })).toEqual([
+      studio,
+    ]);
+    expect(filterRowsExceptStatus([studio, nowhere], { ...base, locations: [NO_VALUE] })).toEqual([
+      nowhere,
+    ]);
+  });
+
+  it('works out preset ranges with Monday weeks', () => {
+    // 2026-12-10 is a Thursday.
+    expect(presetRange('this_week', '2026-12-10')).toEqual({
+      from: '2026-12-07',
+      to: '2026-12-10',
+    });
+    expect(presetRange('last_week', '2026-12-10')).toEqual({
+      from: '2026-11-30',
+      to: '2026-12-06',
+    });
+    expect(presetRange('last_month', '2026-03-05')).toEqual({
+      from: '2026-02-01',
+      to: '2026-02-28',
+    });
+    expect(presetRange('yesterday', '2026-01-01')).toEqual({
+      from: '2025-12-31',
+      to: '2025-12-31',
+    });
+    expect(datesBetween('2026-02-27', '2026-03-02')).toHaveLength(4);
+  });
+
+  it('builds the muster with codes, totals and an export', () => {
+    const dates = ['2026-12-04', '2026-12-05', '2026-12-07', '2026-12-08'];
+    const person = { id: 'p', employeeCode: 'P1', displayName: 'Priya', departmentName: 'Studio' };
+    const rows = [
+      row({
+        id: 'p',
+        workDate: '2026-12-04',
+        status: 'present',
+        payableMinutes: 540,
+        lateMinutes: 30,
+      }),
+      row({
+        id: 'p',
+        workDate: '2026-12-07',
+        status: 'partial',
+        finalSource: 'hr_override',
+        override: { status: 'half_day', reason: 'x', byName: 'HR', at: '2026-12-08T10:00:00.000Z' },
+        payableMinutes: 270,
+      }),
+      row({ id: 'p', workDate: '2026-12-08', status: 'absent' }),
+    ];
+    const [line] = buildMuster([person], rows, dates);
+    expect(line!.cells.map((cell) => cell.code)).toEqual(['P', 'WO', 'HD', 'LOP']);
+    expect(line!.totals).toMatchObject({
+      present: 1.5,
+      lop: 1.5,
+      weekOffs: 1,
+      late: 1,
+      payableMinutes: 810,
+    });
+    const sheet = buildMusterExport([line!], dates);
+    expect(sheet.headers.slice(4, 8)).toEqual(dates);
+    expect(sheet.rows[0]!.slice(0, 8)).toEqual([
+      'P1',
+      'Priya',
+      'Studio',
+      '',
+      'P',
+      'WO',
+      'HD',
+      'LOP',
+    ]);
+    expect(sheet.rows[0]!.at(-1)).toBe(13.5);
   });
 });

@@ -19,6 +19,13 @@ const queryClient = new QueryClient({
   },
 });
 
+// Leave policy moved into Administration: keep old links and bookmarks working.
+if (window.location.pathname.replace(/\/+$/, '') === '/leave-policy') {
+  const query = new URLSearchParams(window.location.search);
+  query.set('section', 'leave-policy');
+  window.history.replaceState(null, '', `/administration?${query}`);
+}
+
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element not found');
 

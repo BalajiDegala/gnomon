@@ -1,16 +1,21 @@
-import type {
-  ApprovalEmployeeOption,
-  ApprovalPreferencesDto,
-  AuthUser,
-  DepartmentApprovalPolicyDto,
-  UpdateDepartmentApprovalPolicyRequest,
+import {
+  CreateDepartmentRequestSchema,
+  type ApprovalEmployeeOption,
+  type ApprovalPreferencesDto,
+  type AuthUser,
+  type CreateDepartmentRequest,
+  type DepartmentApprovalPolicyDto,
+  type UpdateDepartmentApprovalPolicyRequest,
 } from '@gnomon/shared';
+import { syncReportingManagers } from '../employees/approvers.service.js';
 import { Types } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
 import { User } from '../auth/user.model.js';
 import { Employee } from '../employees/employee.model.js';
+import { AccessRule } from '../roles/access-rule.model.js';
 import { Role, RoleAssignment } from '../roles/role.model.js';
+import { recordEvent } from '../system-events/system-event.service.js';
 import {
   DepartmentApprovalPolicy,
   type DepartmentApprovalPolicyRecord,
@@ -183,5 +188,206 @@ export async function updateDepartmentApprovalPolicy(
     { returnDocument: 'after', runValidators: true },
   ).exec();
   if (!updated) throw new HttpError(404, 'Approval policy not found', 'POLICY_NOT_FOUND');
+  // People following the department get its new Approver 1 as reporting manager;
+  // people with their own approvers (users.csv / manual) are left alone.
+  await syncReportingManagers();
   return listApprovalPreferences();
+}
+
+/* ------------------------------------------------------------ departments */
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function assertNameFree(departmentName: string, exceptId?: Types.ObjectId) {
+  const clash = await DepartmentApprovalPolicy.findOne({
+    departmentName: new RegExp(`^${escapeRegex(departmentName)}$`, 'i'),
+    ...(exceptId ? { _id: { $ne: exceptId } } : {}),
+  })
+    .select({ departmentName: 1 })
+    .lean()
+    .exec();
+  if (clash) {
+    throw new HttpError(
+      409,
+      `A department called "${clash.departmentName}" already exists`,
+      'DEPARTMENT_EXISTS',
+    );
+  }
+}
+
+async function assertApprovers(approverIds: string[]) {
+  if (approverIds.length === 0) return;
+  const count = await Employee.countDocuments({
+    _id: { $in: approverIds.map((id) => new Types.ObjectId(id)) },
+    status: 'active',
+    profileSource: 'users_csv',
+  });
+  if (count !== approverIds.length) {
+    throw new HttpError(400, 'One or more approvers are not active HR users', 'INVALID_APPROVER');
+  }
+}
+
+/** Access rules and attribute-scoped roles that name a department follow a rename. */
+async function renameInAccessConditions(from: string, to: string) {
+  const filters = { arrayFilters: [{ 'c.attribute': 'department' }, { v: from }] };
+  await Promise.all([
+    RoleAssignment.updateMany(
+      { conditions: { $elemMatch: { attribute: 'department', values: from } } },
+      { $set: { 'conditions.$[c].values.$[v]': to } },
+      filters,
+    ).exec(),
+    AccessRule.updateMany(
+      { appliesTo: { $elemMatch: { attribute: 'department', values: from } } },
+      { $set: { 'appliesTo.$[c].values.$[v]': to } },
+      filters,
+    ).exec(),
+    AccessRule.updateMany(
+      { scopeConditions: { $elemMatch: { attribute: 'department', values: from } } },
+      { $set: { 'scopeConditions.$[c].values.$[v]': to } },
+      filters,
+    ).exec(),
+  ]);
+}
+
+function departmentEvent(user: AuthUser, action: string, message: string, metadata: object) {
+  recordEvent({
+    category: 'administration',
+    action: `department.${action}`,
+    severity: 'info',
+    outcome: 'success',
+    message: `${user.displayName} ${message}`,
+    metadata: metadata as Record<string, unknown>,
+  });
+}
+
+/** A new department, with approvers now or later. */
+export async function createDepartment(
+  user: AuthUser,
+  input: CreateDepartmentRequest,
+): Promise<ApprovalPreferencesDto> {
+  const value = CreateDepartmentRequestSchema.parse(input);
+  await assertNameFree(value.departmentName);
+  const pool = value.approvalSteps === 2 ? [...new Set(value.approver2EmployeeIds)] : [];
+  await assertApprovers([
+    ...(value.approver1EmployeeId ? [value.approver1EmployeeId] : []),
+    ...pool,
+  ]);
+  await DepartmentApprovalPolicy.create({
+    departmentName: value.departmentName,
+    approvalSteps: value.approvalSteps,
+    approver1EmployeeId: value.approver1EmployeeId
+      ? new Types.ObjectId(value.approver1EmployeeId)
+      : null,
+    approver2EmployeeId: pool[0] ? new Types.ObjectId(pool[0]) : null,
+    approver2EmployeeIds: pool.map((id) => new Types.ObjectId(id)),
+    importedApprover1Name: null,
+    importedApprover2Name: null,
+    importedApprover2Names: [],
+    emailTriggers: [],
+    version: 1,
+    updatedByUserId: new Types.ObjectId(user.id),
+  });
+  departmentEvent(user, 'created', `added the department ${value.departmentName}`, {
+    departmentName: value.departmentName,
+  });
+  return listApprovalPreferences();
+}
+
+/** Renames a department; everyone in it, and rules naming it, move to the new name. */
+export async function renameDepartment(
+  user: AuthUser,
+  policyId: string,
+  departmentName: string,
+): Promise<ApprovalPreferencesDto> {
+  const policy = await DepartmentApprovalPolicy.findById(policyId).exec();
+  if (!policy) throw new HttpError(404, 'Department not found', 'POLICY_NOT_FOUND');
+  const from = policy.departmentName;
+  const to = departmentName.trim();
+  if (from === to) return listApprovalPreferences();
+  await assertNameFree(to, policy._id);
+  policy.departmentName = to;
+  policy.version += 1;
+  policy.updatedByUserId = new Types.ObjectId(user.id);
+  await policy.save();
+  const moved = await Employee.updateMany(
+    { 'hrProfile.departmentName': from },
+    { $set: { 'hrProfile.departmentName': to } },
+  ).exec();
+  await renameInAccessConditions(from, to);
+  departmentEvent(user, 'renamed', `renamed the department ${from} to ${to}`, {
+    from,
+    to,
+    people: moved.modifiedCount,
+  });
+  return listApprovalPreferences();
+}
+
+/**
+ * Moves everyone from one department into another and removes the first, e.g.
+ * to fold a spelling variant from Active Directory into the real department.
+ * People following the department get the target's approvers.
+ */
+export async function mergeDepartment(
+  user: AuthUser,
+  policyId: string,
+  intoPolicyId: string,
+): Promise<ApprovalPreferencesDto> {
+  if (policyId === intoPolicyId) {
+    throw new HttpError(400, 'Choose a different department to merge into', 'MERGE_SAME');
+  }
+  const [source, target] = await Promise.all([
+    DepartmentApprovalPolicy.findById(policyId).exec(),
+    DepartmentApprovalPolicy.findById(intoPolicyId).exec(),
+  ]);
+  if (!source || !target) throw new HttpError(404, 'Department not found', 'POLICY_NOT_FOUND');
+  const moved = await Employee.updateMany(
+    { 'hrProfile.departmentName': source.departmentName },
+    { $set: { 'hrProfile.departmentName': target.departmentName } },
+  ).exec();
+  await renameInAccessConditions(source.departmentName, target.departmentName);
+  await source.deleteOne();
+  await syncReportingManagers();
+  departmentEvent(
+    user,
+    'merged',
+    `merged the department ${source.departmentName} into ${target.departmentName}`,
+    { from: source.departmentName, into: target.departmentName, people: moved.modifiedCount },
+  );
+  return listApprovalPreferences();
+}
+
+/** Removes a department nobody is in (active or inactive). */
+export async function deleteDepartment(
+  user: AuthUser,
+  policyId: string,
+): Promise<ApprovalPreferencesDto> {
+  const policy = await DepartmentApprovalPolicy.findById(policyId).exec();
+  if (!policy) throw new HttpError(404, 'Department not found', 'POLICY_NOT_FOUND');
+  const people = await Employee.countDocuments({
+    'hrProfile.departmentName': policy.departmentName,
+  });
+  if (people > 0) {
+    throw new HttpError(
+      409,
+      `${people} ${people === 1 ? 'person is' : 'people are'} still in ${policy.departmentName}. Move them, or merge the department into another one.`,
+      'DEPARTMENT_NOT_EMPTY',
+    );
+  }
+  await policy.deleteOne();
+  departmentEvent(user, 'deleted', `removed the department ${policy.departmentName}`, {
+    departmentName: policy.departmentName,
+  });
+  return listApprovalPreferences();
+}
+
+/** Department names, for choosing a person's department. */
+export async function listDepartmentNames(): Promise<string[]> {
+  const policies = await DepartmentApprovalPolicy.find()
+    .select({ departmentName: 1 })
+    .sort({ departmentName: 1 })
+    .lean()
+    .exec();
+  return policies.map((policy) => policy.departmentName);
 }

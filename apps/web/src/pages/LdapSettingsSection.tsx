@@ -294,7 +294,7 @@ export function LdapSettingsSection({ onSaved }: { onSaved: (message: string) =>
                     onChange={(event) => update({ notifyAdmins: event.target.checked })}
                   />
                 }
-                label="Email admins about new users"
+                label="Email admins about directory changes (new, disabled and re-enabled people, sync problems)"
               />
             </Stack>
 

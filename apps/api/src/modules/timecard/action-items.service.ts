@@ -4,6 +4,8 @@ import {
   type AttendanceActionItemsDto,
 } from '@gnomon/shared';
 
+import { isDefaultLopRow, isLopCounted } from '../employees/attendance-counting.service.js';
+import { Employee } from '../employees/employee.model.js';
 import { LeaveRequest } from '../leaves/leave.model.js';
 import { listApplicableHolidays } from '../policies/holiday-applicability.service.js';
 import { DailyTimecard } from '../reconciliation/daily-timecard.model.js';
@@ -55,11 +57,23 @@ export async function listAttendanceActionItems(
   const fromDate = previousMonthStart;
   if (fromDate > toDate) return { fromDate, toDate, items: [] };
 
+  // A timecard stopped automatically needs an answer on any day, including
+  // weekly offs and holidays (people do work through them).
+  const autoStoppedDates = (await WorkSession.distinct('workDate', {
+    employeeId,
+    workDate: { $gte: fromDate, $lte: toDate },
+    status: 'auto_stopped',
+  }).exec()) as string[];
+  const waitingAutoStop = new Set(autoStoppedDates);
+
   const [timecards, leaves, regularisations, holidays] = await Promise.all([
     DailyTimecard.find({
       employeeId,
       workDate: { $gte: fromDate, $lte: toDate },
-      'calculated.status': { $in: ['absent', 'partial'] },
+      $or: [
+        { 'calculated.status': { $in: ['absent', 'partial'] } },
+        { workDate: { $in: autoStoppedDates } },
+      ],
     })
       .sort({ workDate: 1 })
       .lean()
@@ -88,14 +102,29 @@ export async function listAttendanceActionItems(
     ...holidays.map((holiday) => holiday.date),
   ]);
 
+  // Automatic LOP days that do not count for this person (attendance not
+  // counted yet, or after they left) need no answer.
+  const person = await Employee.findById(employeeId)
+    .select({ status: 1, attendanceCounting: 1, deactivatedOn: 1 })
+    .lean()
+    .exec();
   const items: AttendanceActionItem[] = [];
   for (const record of timecards) {
+    if (
+      !waitingAutoStop.has(record.workDate) &&
+      isDefaultLopRow(record) &&
+      !isLopCounted(person, record.workDate)
+    ) {
+      continue;
+    }
     const date = record.workDate;
     const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
-    if (weekday > 5 || covered.has(date)) continue;
-    const status = record.calculated?.status;
+    if ((weekday > 5 || covered.has(date)) && !waitingAutoStop.has(date)) continue;
+    const status = waitingAutoStop.has(date) ? 'partial' : record.calculated?.status;
     if (status !== 'absent' && status !== 'partial') continue;
     if (['pending', 'approved'].includes(record.regularisationStatus)) continue;
+    // HR has already decided this day.
+    if (record.finalisation?.finalSource === 'hr_override') continue;
 
     const anomalies: string[] = record?.calculated?.anomalies ?? [];
     const expectedStart =

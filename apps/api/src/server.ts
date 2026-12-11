@@ -9,6 +9,11 @@ import { connectDatabase, disconnectDatabase } from './db/mongoose.js';
 import { migrateLegacySickLeave } from './modules/leaves/leave-type.migration.js';
 import { startDailyMaintenanceScheduler } from './modules/jobs/daily-maintenance.job.js';
 import { startDailyAttendanceScheduler } from './modules/reconciliation/daily-attendance.job.js';
+import {
+  ensureApproverSetup,
+  syncReportingManagers,
+} from './modules/employees/approvers.service.js';
+import { ensureAttendanceCounting } from './modules/employees/attendance-counting.service.js';
 import { ensureSystemRoles } from './modules/roles/system-roles.js';
 import { recordEvent } from './modules/system-events/system-event.service.js';
 
@@ -23,6 +28,16 @@ async function start(): Promise<void> {
   const indexes = await ensureAllIndexes(logger);
   // Keeps built-in role permissions current (e.g. new permissions after an upgrade).
   await ensureSystemRoles();
+  // Approver sources for people who have none yet, then reporting manager =
+  // effective Approver 1 for everyone.
+  const approverSetups = await ensureApproverSetup();
+  const managersChanged = await syncReportingManagers();
+  if (approverSetups || managersChanged) {
+    logger.info({ approverSetups, managersChanged }, 'Approvers brought up to date');
+  }
+  // "Count attendance (LOP)" for people created before the setting existed.
+  const countingSet = await ensureAttendanceCounting();
+  if (countingSet) logger.info({ countingSet }, 'Attendance counting set for existing people');
   recordEvent({
     category: 'system',
     action: 'system.started',

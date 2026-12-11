@@ -1,5 +1,12 @@
-import type { AttendanceDetailsDto, AttendanceDetailsRow } from '@gnomon/shared';
-import { useQuery } from '@tanstack/react-query';
+import type {
+  AttendanceDayDto,
+  AttendanceDetailsDto,
+  AttendanceDetailsRow,
+  AttendanceOverrideRequest,
+  AttendanceReminderRequest,
+  AttendanceReminderResult,
+} from '@gnomon/shared';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useAuth } from './auth';
 
@@ -158,8 +165,11 @@ function mergeRows(rows: AttendanceDetailsRow[]): AttendanceDetailsRow {
   return {
     ...canonical,
     id: canonical.id,
-    status: mergedAttendanceStatus(rows),
-    requiresReview: anomalies.length > 0,
+    // An HR correction decides the day.
+    status: rows.find((row) => row.override)?.status ?? mergedAttendanceStatus(rows),
+    override: rows.find((row) => row.override)?.override ?? canonical.override ?? null,
+    finalSource: rows.find((row) => row.override)?.finalSource ?? canonical.finalSource,
+    requiresReview: anomalies.length > 0 && !rows.some((row) => row.override),
     biometric,
     accessCard,
     website,
@@ -181,19 +191,36 @@ export function mergeAttendanceRows(rows: readonly AttendanceDetailsRow[]): Atte
   return [...grouped.values()].map(mergeRows);
 }
 
-export function useAttendanceDetails(month: string) {
+export function useAttendanceDetails(
+  month: string,
+  includeInactive = false,
+  range: { from: string; to: string } | null = null,
+) {
   const { request, user } = useAuth();
   const canRead =
     user?.permissions.some((permission) =>
       ['attendance:all:read', 'attendance:team:read', 'audit:read'].includes(permission),
     ) ?? false;
   const query = useQuery({
-    queryKey: ['attendance-details', month || 'latest'],
-    queryFn: () =>
-      request<AttendanceDetailsResponse>(
-        `/api/v1/reports/attendance-details${month ? `?month=${encodeURIComponent(month)}` : ''}`,
-      ),
+    queryKey: [
+      'attendance-details',
+      range ? `${range.from}..${range.to}` : month || 'latest',
+      includeInactive,
+    ],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (range) {
+        params.set('dateFrom', range.from);
+        params.set('dateTo', range.to);
+      } else if (month) params.set('month', month);
+      if (includeInactive) params.set('includeInactive', 'true');
+      const query = params.toString();
+      return request<AttendanceDetailsResponse>(
+        `/api/v1/reports/attendance-details${query ? `?${query}` : ''}`,
+      );
+    },
     enabled: canRead,
+    placeholderData: keepPreviousData,
   });
   return {
     canRead,
@@ -202,4 +229,54 @@ export function useAttendanceDetails(month: string) {
     isFetching: query.isFetching,
     error: query.error,
   };
+}
+
+/** One person's day: punches, sessions, requests and HR corrections. */
+export function useAttendanceDay(target: { employeeId: string; workDate: string } | null) {
+  const { request } = useAuth();
+  return useQuery({
+    queryKey: ['attendance-day', target?.employeeId, target?.workDate],
+    queryFn: () =>
+      request<{ day: AttendanceDayDto }>(
+        `/api/v1/reports/attendance-day?employeeId=${encodeURIComponent(target!.employeeId)}&workDate=${target!.workDate}`,
+      ).then((response) => response.day),
+    enabled: Boolean(target),
+  });
+}
+
+/** HR corrections of a day and reminders to explain days. */
+export function useAttendanceActions() {
+  const { request } = useAuth();
+  const queryClient = useQueryClient();
+  const override = useMutation({
+    mutationFn: (input: AttendanceOverrideRequest) =>
+      request<{ day: AttendanceDayDto }>('/api/v1/reports/attendance-day/override', {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }).then((response) => response.day),
+    onSuccess: async (day) => {
+      queryClient.setQueryData(['attendance-day', day.employee.id, day.workDate], day);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['attendance-details'] }),
+        queryClient.invalidateQueries({ queryKey: ['timecard'] }),
+        queryClient.invalidateQueries({ queryKey: ['action-items'] }),
+      ]);
+    },
+  });
+  const remind = useMutation({
+    mutationFn: (input: AttendanceReminderRequest) =>
+      request<{ result: AttendanceReminderResult }>('/api/v1/reports/attendance-reminders', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }).then((response) => response.result),
+    onSuccess: (_result, input) =>
+      Promise.all(
+        input.items.map((item) =>
+          queryClient.invalidateQueries({
+            queryKey: ['attendance-day', item.employeeId, item.workDate],
+          }),
+        ),
+      ),
+  });
+  return { override, remind };
 }

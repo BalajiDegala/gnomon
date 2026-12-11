@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Employee } from '../src/modules/employees/employee.model.js';
+import { AttendanceOverride } from '../src/modules/reconciliation/attendance-override.model.js';
 import { DailyTimecard } from '../src/modules/reconciliation/daily-timecard.model.js';
 import {
   attendanceReportDepartment,
@@ -162,6 +163,7 @@ describe('attendance details with controller aliases', () => {
       queryResult({ workDate: '2026-08-31' }) as never,
     );
     vi.spyOn(DailyTimecard, 'aggregate').mockReturnValue(queryResult([]) as never);
+    vi.spyOn(AttendanceOverride, 'find').mockReturnValue(queryResult([]) as never);
     const card = new DailyTimecard({
       employeeId: alias._id,
       workDate: '2026-08-31',

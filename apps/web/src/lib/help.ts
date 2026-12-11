@@ -14,6 +14,14 @@ const adminPermissions = [
   'employee:update',
   'audit:read',
   'system:events:read',
+  'roles:manage',
+  'approvers:manage',
+  'settings:organisation',
+  'settings:directory',
+  'settings:communication',
+  'settings:system',
+  'overtime:read',
+  'overtime:manage',
 ];
 
 /** Guides the signed-in person may read: everyone, managers, admins. */

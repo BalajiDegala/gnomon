@@ -16,7 +16,7 @@ import {
 } from './ldap.service.js';
 
 export const ldapAdministrationRouter = Router();
-ldapAdministrationRouter.use(requireAuth, requirePermission('policy:manage'));
+ldapAdministrationRouter.use(requireAuth, requirePermission('settings:directory'));
 
 ldapAdministrationRouter.get('/', async (_request, response) => {
   response.json({ ldap: await getLdapSettings() });

@@ -8,6 +8,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useAuth } from './auth';
 
+/** "Roles & permissions" for everyone: manage accounts, roles and rules. */
+export function canManageRoles(user: ReturnType<typeof useAuth>['user']): boolean {
+  return (
+    user?.grants.some(
+      (grant) => grant.permissions.includes('roles:manage') && grant.scope.type === 'company',
+    ) ?? false
+  );
+}
+
 interface SecurityDirectoryResponse {
   directory: SecurityDirectoryDto;
 }
@@ -15,10 +24,7 @@ interface SecurityDirectoryResponse {
 export function useSecurityAdministration() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
-  const canManage =
-    user?.grants.some(
-      (grant) => grant.roleCode === 'SYSTEM_ADMIN' && grant.scope.type === 'company',
-    ) ?? false;
+  const canManage = canManageRoles(user);
   const queryKey = ['administration', 'security'];
   const query = useQuery({
     queryKey,

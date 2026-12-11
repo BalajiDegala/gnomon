@@ -5,7 +5,7 @@ import { requireAuth, requirePermission } from '../../middleware/auth.js';
 import { getSmtpSettings, sendTestEmail, updateSmtpSettings } from './smtp.service.js';
 
 export const smtpAdministrationRouter = Router();
-smtpAdministrationRouter.use(requireAuth, requirePermission('policy:manage'));
+smtpAdministrationRouter.use(requireAuth, requirePermission('settings:communication'));
 
 smtpAdministrationRouter.get('/', async (_request, response) => {
   response.json({ smtp: await getSmtpSettings() });

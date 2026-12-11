@@ -940,7 +940,12 @@ function ApprovalDetails({ selected }: { selected: SelectedApproval }) {
             ['Corrected start', formatIndiaTime(request.requestedStart)],
             ['Corrected end', formatIndiaTime(request.requestedEnd)],
             ['Duration', formatMinutes(request.requestedMinutes)],
-            ['Missing event', request.missingEvent.replace('_', ' ')],
+            request.kind === 'carry_forward'
+              ? [
+                  'Type',
+                  `Carry-forward: ${formatMinutes(request.carriedMinutes ?? 0)} from ${request.carriedFromDate ?? 'the previous day'}`,
+                ]
+              : ['Missing event', request.missingEvent.replace('_', ' ')],
           ]}
         />
         <Detail label="Employee reason" value={request.reason} />

@@ -10,7 +10,7 @@ interface ShiftsResponse {
 export function useShiftAdministration() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
-  const canManage = user?.permissions.includes('policy:manage') ?? false;
+  const canManage = user?.permissions.includes('settings:organisation') ?? false;
   const query = useQuery({
     queryKey: ['administration', 'shifts'],
     queryFn: () => request<ShiftsResponse>('/api/v1/administration/shifts'),

@@ -21,6 +21,7 @@ import type { AppView } from '../navigation';
 import { AdministrationPage } from './AdministrationPage';
 import { ApprovalQueuePage } from './ApprovalQueuePage';
 import { CatchUpPage } from './CatchUpPage';
+import { CompOffApprovalsPage } from './CompOffApprovalsPage';
 import { HelpPage } from './HelpPage';
 import { AttendanceDetailsPage } from './AttendanceDetailsPage';
 import { AvailabilityPage } from './AvailabilityPage';
@@ -67,6 +68,7 @@ export function ModulePage({ view, onNavigate }: ModulePageProps) {
   if (view === 'leave-approvals') {
     return <ApprovalQueuePage key="leave" kind="leave" />;
   }
+  if (view === 'comp-off-approvals') return <CompOffApprovalsPage />;
   if (view === 'regularisation-approvals') {
     return <ApprovalQueuePage key="regularisations" kind="regularisations" />;
   }

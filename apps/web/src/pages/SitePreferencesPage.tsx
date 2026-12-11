@@ -13,6 +13,10 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControl,
   InputLabel,
   ListItemText,
@@ -22,7 +26,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { Save, UploadCloud, UsersRound } from 'lucide-react';
+import { GitMerge, Pencil, Plus, Save, Trash2, UploadCloud, UsersRound } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import { useApprovalPreferences } from '../lib/approval-preferences';
@@ -64,6 +68,7 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
   const [approvalFile, setApprovalFile] = useState<File | null>(null);
   const [forms, setForms] = useState<Record<string, PolicyForm>>({});
   const [success, setSuccess] = useState('');
+  const [departmentDialog, setDepartmentDialog] = useState<DepartmentDialogState | null>(null);
 
   useEffect(() => {
     if (!preferences.preferences) return;
@@ -276,11 +281,25 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
                 person in that pool can complete the second approval.
               </Typography>
             </Box>
-            <Chip
-              size="small"
-              label={`${preferences.preferences?.policies.length ?? 0} departments`}
-              variant="outlined"
-            />
+            <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+              <Chip
+                size="small"
+                label={`${preferences.preferences?.policies.length ?? 0} departments`}
+                variant="outlined"
+              />
+              <Button
+                size="small"
+                variant="contained"
+                startIcon={<Plus size={15} />}
+                data-testid="add-department"
+                onClick={() => {
+                  preferences.resetDepartmentError();
+                  setDepartmentDialog({ mode: 'create' });
+                }}
+              >
+                Add department
+              </Button>
+            </Stack>
           </Stack>
 
           {preferences.isLoading ? (
@@ -402,7 +421,51 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
                           .
                         </Typography>
                       )}
-                      <Stack direction="row" sx={{ justifyContent: 'flex-end', mt: 1.5 }}>
+                      <Stack
+                        direction="row"
+                        sx={{ justifyContent: 'flex-end', alignItems: 'center', gap: 0.5, mt: 1.5 }}
+                        data-testid={`department-${policy.departmentName}`}
+                      >
+                        <Button
+                          size="small"
+                          color="inherit"
+                          startIcon={<Pencil size={14} />}
+                          onClick={() => {
+                            preferences.resetDepartmentError();
+                            setDepartmentDialog({ mode: 'rename', policy });
+                          }}
+                        >
+                          Rename
+                        </Button>
+                        <Button
+                          size="small"
+                          color="inherit"
+                          startIcon={<GitMerge size={14} />}
+                          onClick={() => {
+                            preferences.resetDepartmentError();
+                            setDepartmentDialog({ mode: 'merge', policy });
+                          }}
+                        >
+                          Merge…
+                        </Button>
+                        <Button
+                          size="small"
+                          color="error"
+                          startIcon={<Trash2 size={14} />}
+                          disabled={policy.employeeCount > 0}
+                          title={
+                            policy.employeeCount > 0
+                              ? 'Move its people first, or merge it into another department'
+                              : undefined
+                          }
+                          onClick={() => {
+                            preferences.resetDepartmentError();
+                            setDepartmentDialog({ mode: 'delete', policy });
+                          }}
+                        >
+                          Remove
+                        </Button>
+                        <Box sx={{ flex: 1 }} />
                         <Button
                           size="small"
                           variant="contained"
@@ -425,9 +488,213 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
               })}
             </Box>
           )}
+          {departmentDialog && (
+            <DepartmentDialog
+              state={departmentDialog}
+              policies={preferences.preferences?.policies ?? []}
+              employeeOptions={employeeOptions}
+              busy={preferences.isChangingDepartment}
+              error={preferences.departmentError?.message}
+              onCancel={() => setDepartmentDialog(null)}
+              onDone={(message) => {
+                setDepartmentDialog(null);
+                setSuccess(message);
+              }}
+              onChange={preferences.changeDepartment}
+            />
+          )}
         </>
       )}
     </Stack>
+  );
+}
+
+type DepartmentDialogState =
+  { mode: 'create' } | { mode: 'rename' | 'merge' | 'delete'; policy: DepartmentApprovalPolicyDto };
+
+/** Add, rename, merge or remove a department. */
+function DepartmentDialog({
+  state,
+  policies,
+  employeeOptions,
+  busy,
+  error,
+  onCancel,
+  onDone,
+  onChange,
+}: {
+  state: DepartmentDialogState;
+  policies: DepartmentApprovalPolicyDto[];
+  employeeOptions: ApprovalEmployeeOption[];
+  busy: boolean;
+  error?: string;
+  onCancel: () => void;
+  onDone: (message: string) => void;
+  onChange: ReturnType<typeof useApprovalPreferences>['changeDepartment'];
+}) {
+  const policy = state.mode === 'create' ? null : state.policy;
+  const [name, setName] = useState(policy?.departmentName ?? '');
+  const [steps, setSteps] = useState<1 | 2>(1);
+  const [approver1, setApprover1] = useState('');
+  const [pool, setPool] = useState<string[]>([]);
+  const [intoId, setIntoId] = useState('');
+  const trimmed = name.trim();
+  const others = policies.filter((candidate) => candidate.id !== policy?.id);
+  const nameTaken = others.some(
+    (candidate) => candidate.departmentName.toLowerCase() === trimmed.toLowerCase(),
+  );
+  const canSubmit =
+    !busy &&
+    (state.mode === 'create'
+      ? trimmed.length >= 2 &&
+        !nameTaken &&
+        (steps === 1 || pool.length > 0) &&
+        !(approver1 && pool.includes(approver1))
+      : state.mode === 'rename'
+        ? trimmed.length >= 2 && !nameTaken && trimmed !== policy?.departmentName
+        : state.mode === 'merge'
+          ? Boolean(intoId)
+          : true);
+  const title = {
+    create: 'Add department',
+    rename: `Rename ${policy?.departmentName}`,
+    merge: `Merge ${policy?.departmentName} into another department`,
+    delete: `Remove ${policy?.departmentName}?`,
+  }[state.mode];
+  const submit = async () => {
+    try {
+      if (state.mode === 'create') {
+        await onChange({
+          kind: 'create',
+          input: {
+            departmentName: trimmed,
+            approvalSteps: steps,
+            approver1EmployeeId: approver1 || null,
+            approver2EmployeeIds: steps === 2 ? pool : [],
+          },
+        });
+        onDone(`${trimmed} was added. Choose its approvers below if you have not yet.`);
+      } else if (state.mode === 'rename') {
+        await onChange({ kind: 'rename', policyId: state.policy.id, departmentName: trimmed });
+        onDone(`${state.policy.departmentName} is now ${trimmed}; its people moved with it.`);
+      } else if (state.mode === 'merge') {
+        const into = policies.find((candidate) => candidate.id === intoId);
+        await onChange({ kind: 'merge', policyId: state.policy.id, intoPolicyId: intoId });
+        onDone(
+          `${state.policy.departmentName} was merged into ${into?.departmentName ?? 'the chosen department'}.`,
+        );
+      } else {
+        await onChange({ kind: 'delete', policyId: state.policy.id });
+        onDone(`${state.policy.departmentName} was removed.`);
+      }
+    } catch {
+      // Shown in the dialog.
+    }
+  };
+  return (
+    <Dialog open onClose={busy ? undefined : onCancel} fullWidth maxWidth="sm">
+      <DialogTitle sx={{ fontSize: 17, fontWeight: 850 }}>{title}</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.75} data-testid="department-dialog">
+          {error && <Alert severity="error">{error}</Alert>}
+          {(state.mode === 'create' || state.mode === 'rename') && (
+            <TextField
+              autoFocus
+              size="small"
+              label="Department name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              error={nameTaken}
+              helperText={
+                nameTaken
+                  ? 'A department with this name already exists'
+                  : state.mode === 'rename'
+                    ? `${policy?.employeeCount ?? 0} people, and any access rules naming it, move to the new name.`
+                    : ' '
+              }
+            />
+          )}
+          {state.mode === 'create' && (
+            <>
+              <FormControl size="small">
+                <InputLabel id="new-department-steps">Approval stages</InputLabel>
+                <Select
+                  labelId="new-department-steps"
+                  label="Approval stages"
+                  value={steps}
+                  onChange={(event) => setSteps(Number(event.target.value) as 1 | 2)}
+                >
+                  <MenuItem value={1}>1 approval</MenuItem>
+                  <MenuItem value={2}>2 approvals</MenuItem>
+                </Select>
+              </FormControl>
+              <ApproverSelect
+                label="Approver 1 (optional now)"
+                value={approver1}
+                options={employeeOptions}
+                onChange={setApprover1}
+              />
+              {steps === 2 && (
+                <ApproverMultiSelect
+                  label="Approver 2 pool"
+                  values={pool}
+                  options={employeeOptions}
+                  onChange={setPool}
+                />
+              )}
+              <Typography sx={{ color: 'text.secondary', fontSize: 12 }}>
+                Then put people in it from the People page (Edit → Department).
+              </Typography>
+            </>
+          )}
+          {state.mode === 'merge' && (
+            <>
+              <Alert severity="info">
+                Everyone in {policy?.departmentName} ({policy?.employeeCount ?? 0} people) moves to
+                the chosen department and follows its approvers, unless their approvers are set by
+                hand or kept as they are. {policy?.departmentName} is then removed.
+              </Alert>
+              <TextField
+                select
+                size="small"
+                label="Merge into"
+                value={intoId}
+                onChange={(event) => setIntoId(event.target.value)}
+              >
+                {others.map((candidate) => (
+                  <MenuItem key={candidate.id} value={candidate.id}>
+                    {candidate.departmentName} ({candidate.employeeCount})
+                  </MenuItem>
+                ))}
+              </TextField>
+            </>
+          )}
+          {state.mode === 'delete' && (
+            <Typography sx={{ fontSize: 13 }}>
+              Nobody is in this department. Removing it cannot be undone, but you can add it again.
+            </Typography>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ p: 2 }}>
+        <Button color="inherit" onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+        <Button
+          variant="contained"
+          color={state.mode === 'delete' ? 'error' : 'primary'}
+          disabled={!canSubmit}
+          startIcon={busy ? <CircularProgress size={14} color="inherit" /> : undefined}
+          onClick={() => void submit()}
+        >
+          {
+            { create: 'Add department', rename: 'Rename', merge: 'Merge', delete: 'Remove' }[
+              state.mode
+            ]
+          }
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 

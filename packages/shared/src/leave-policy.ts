@@ -239,7 +239,12 @@ export type BulkLeaveCreditRequest = z.input<typeof BulkLeaveCreditRequestSchema
 export const GrantCompOffRequestSchema = z.object({
   employeeId: z.string().regex(/^[a-f\d]{24}$/i),
   workedDate: z.string().date(),
-  days: z.union([z.literal(0.5), z.literal(1)]),
+  /** Half-day steps; long days can earn more than one day. */
+  days: z
+    .number()
+    .min(0.5)
+    .max(5)
+    .refine((value) => Number.isInteger(value * 2), 'Use half days'),
   reason: z.string().trim().min(5).max(300),
   /** Defaults to the worked date plus the policy's expiry days. */
   expiresOn: z.string().date().optional(),
