@@ -8,7 +8,7 @@ import {
 } from '../src/modules/roles/security.service.js';
 
 function user(roleCode: 'EMPLOYEE' | 'SYSTEM_ADMIN', scopeType: 'self' | 'company'): AuthUser {
-  const permission = roleCode === 'SYSTEM_ADMIN' ? 'audit:read' : 'attendance:self:read';
+  const permission = roleCode === 'SYSTEM_ADMIN' ? 'roles:manage' : 'attendance:self:read';
   const userId = String(new Types.ObjectId());
   return {
     id: userId,

@@ -26,6 +26,14 @@ export interface RegularisationRequestDocument {
   requestedEnd: Date;
   requestedMinutes: number;
   reason: string;
+  /**
+   * correction: a corrected time window the employee asked for;
+   * carry_forward: hours carried from the previous day's long, continuous work
+   * that fill this short day (sent from Catch-up).
+   */
+  kind?: 'correction' | 'carry_forward';
+  carriedFromDate?: string | null;
+  carriedMinutes?: number | null;
   status: RegularisationStatus;
   currentStep: 1 | 2 | 3;
   approvalPolicyVersion: string;
@@ -67,6 +75,9 @@ const regularisationRequestSchema = new Schema<RegularisationRequestDocument>(
     requestedEnd: { type: Date, required: true },
     requestedMinutes: { type: Number, required: true, min: 1, max: 1_440 },
     reason: { type: String, required: true, trim: true, minlength: 10, maxlength: 1_000 },
+    kind: { type: String, enum: ['correction', 'carry_forward'], default: 'correction' },
+    carriedFromDate: { type: String, default: null },
+    carriedMinutes: { type: Number, default: null, min: 0 },
     status: {
       type: String,
       enum: ['pending_manager', 'pending_hr', 'approved', 'rejected', 'cancelled'],

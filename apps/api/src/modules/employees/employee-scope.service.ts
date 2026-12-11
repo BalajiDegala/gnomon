@@ -2,6 +2,7 @@ import type { AuthUser, PermissionCode } from '@gnomon/shared';
 import { Types, type QueryFilter } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
+import { conditionsFilter } from '../roles/access-conditions.js';
 import { ShowAssignment } from '../shows/show.model.js';
 import { Employee, type EmployeeDocument } from './employee.model.js';
 
@@ -34,6 +35,9 @@ export async function buildEmployeeScopeFilter(
   for (const grant of grants.filter((item) => item.scope.type === 'department')) {
     const ids = objectIds(grant.scope.ids);
     if (ids.length > 0) filters.push({ departmentId: { $in: ids } });
+  }
+  for (const grant of grants.filter((item) => item.scope.type === 'attributes')) {
+    if (grant.scope.conditions?.length) filters.push(conditionsFilter(grant.scope.conditions));
   }
   for (const grant of grants.filter((item) => item.scope.type === 'location')) {
     const ids = objectIds(grant.scope.ids);

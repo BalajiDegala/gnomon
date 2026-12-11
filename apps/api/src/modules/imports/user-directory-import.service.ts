@@ -1,5 +1,10 @@
 import { withAttendanceWriteLock } from './attendance-write-lock.js';
-import type { UserDirectoryImportResponse } from '@gnomon/shared';
+import { getWorkDate, type UserDirectoryImportResponse } from '@gnomon/shared';
+import {
+  departmentSetup,
+  loadPolicies,
+  syncReportingManagers,
+} from '../employees/approvers.service.js';
 import { Types } from 'mongoose';
 
 import { User } from '../auth/user.model.js';
@@ -301,6 +306,13 @@ async function importUserDirectoryCsvUnlocked(input: {
         attendanceIdentity: null,
         profileSource: 'users_csv',
         status: 'active',
+        // users.csv is the HR master list: its people are counted from today.
+        attendanceCounting: {
+          counted: true,
+          from: getWorkDate(new Date()),
+          changedAt: new Date(),
+          changedByUserId: null,
+        },
       });
       createdEmployees += 1;
       createdEmployeeIds.add(String(employee._id));
@@ -310,6 +322,7 @@ async function importUserDirectoryCsvUnlocked(input: {
         ...names,
         email: internalEmail,
         status: 'active',
+        deactivatedOn: null,
       });
       updatedEmployees += 1;
     }
@@ -357,8 +370,6 @@ async function importUserDirectoryCsvUnlocked(input: {
     }
     employee.hrProfile!.approver1EmployeeId = approver1?._id ?? null;
     employee.hrProfile!.approver2EmployeeId = approver2?._id ?? null;
-    employee.reportingManagerId =
-      approver1 && !approver1._id.equals(employee._id) ? approver1._id : null;
     await employee.save();
   }
 
@@ -408,7 +419,42 @@ async function importUserDirectoryCsvUnlocked(input: {
     }
   }
 
+  // Approver source per person: a row whose approvers match the department
+  // follows the department; a different one becomes a users.csv override; a
+  // row without approvers goes back to the department. People marked
+  // "Keep as it is" are never changed.
+  const policies = await loadPolicies();
+  for (const employee of importedEmployees) {
+    if (employee.approverSetup?.locked) continue;
+    const own1 = employee.hrProfile!.approver1EmployeeId;
+    const own2 = employee.hrProfile!.approver2EmployeeId;
+    const policy = policies.get(employee.hrProfile!.departmentName);
+    const departmentPool = policy?.approver2EmployeeIds?.length
+      ? policy.approver2EmployeeIds
+      : policy?.approver2EmployeeId
+        ? [policy.approver2EmployeeId]
+        : [];
+    const followsDepartment =
+      !own1 ||
+      own1.equals(employee._id) ||
+      (Boolean(policy?.approver1EmployeeId?.equals(own1)) &&
+        (!own2 || departmentPool.some((id) => id.equals(own2))));
+    employee.approverSetup = followsDepartment
+      ? departmentSetup(false, new Types.ObjectId(input.importedBy))
+      : {
+          source: 'users_csv',
+          approver1EmployeeId: own1,
+          approver2EmployeeIds: own2 && !own2.equals(employee._id) ? [own2] : [],
+          locked: false,
+          updatedAt: new Date(),
+          updatedByUserId: new Types.ObjectId(input.importedBy),
+        };
+    employee.markModified('approverSetup');
+    await employee.save();
+  }
+
   const importedIds = importedEmployees.map((employee) => employee._id);
+  await syncReportingManagers(importedIds);
   const systemEmployeeIds = (await User.find().select({ employeeId: 1 }).lean().exec()).map(
     (user) => user.employeeId,
   );

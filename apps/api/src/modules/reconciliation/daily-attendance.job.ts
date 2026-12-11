@@ -1,6 +1,7 @@
 import { getWorkDate } from '@gnomon/shared';
 import type { Logger } from 'pino';
 
+import { countedRosterFilter } from '../employees/attendance-counting.service.js';
 import { Employee } from '../employees/employee.model.js';
 import { DailyTimecard } from './daily-timecard.model.js';
 import { isWorkingDay, reconcileDailyTimecard } from './reconciliation.service.js';
@@ -13,13 +14,11 @@ const DAY_MS = 24 * 60 * 60_000;
 
 /**
  * Employees who should have an attendance row every working day: active people
- * from the HR directory. Profiles auto-created from door or biometric imports
- * are excluded because they are usually unlinked duplicates of directory people.
+ * with "Count attendance (LOP)" on. Profiles auto-created from door or biometric
+ * imports are never counted because they are usually unlinked duplicates of
+ * directory people.
  */
-const rosterFilter = {
-  status: 'active' as const,
-  profileSource: { $in: ['users_csv' as const, 'manual' as const] },
-};
+const rosterFilter = countedRosterFilter;
 
 async function runWithConcurrency<T>(
   items: readonly T[],
@@ -47,11 +46,19 @@ export async function ensureDailyAttendanceRecords(
 ): Promise<{ created: number; failed: number }> {
   if (!isWorkingDay(workDate) || workDate > getWorkDate(now)) return { created: 0, failed: 0 };
 
-  // Only days on or after the employee was added to Gnomon: a newly imported
-  // person must not be back-filled as LOP for days before they existed here.
+  // Only days on or after counting started: a newly imported person must not
+  // be back-filled as LOP for days before they were counted.
   const employees = (
-    await Employee.find(rosterFilter).select({ _id: 1, createdAt: 1 }).lean().exec()
-  ).filter((employee) => !employee.createdAt || getWorkDate(employee.createdAt) <= workDate);
+    await Employee.find(rosterFilter)
+      .select({ _id: 1, createdAt: 1, attendanceCounting: 1 })
+      .lean()
+      .exec()
+  ).filter((employee) => {
+    const from =
+      employee.attendanceCounting?.from ??
+      (employee.createdAt ? getWorkDate(employee.createdAt) : null);
+    return !from || from <= workDate;
+  });
   const existing = new Set(
     (
       await DailyTimecard.find({

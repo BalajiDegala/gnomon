@@ -8,6 +8,9 @@ import {
   type LeaveRequestDto,
   type LeaveType,
 } from '@gnomon/shared';
+import { resolveApproversFor } from '../employees/approvers.service.js';
+import { DepartmentApprovalPolicy } from '../policies/department-approval-policy.model.js';
+import { grantCovers } from '../roles/access-conditions.js';
 import { Types } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
@@ -19,7 +22,6 @@ import {
   resolveLeaveApprovalNotifications,
 } from '../notifications/notification.service.js';
 import { listApplicableHolidays } from '../policies/holiday-applicability.service.js';
-import { DepartmentApprovalPolicy } from '../policies/department-approval-policy.model.js';
 import { reconcileDailyTimecard } from '../reconciliation/reconciliation.service.js';
 import {
   assertLeaveTypeAllowed,
@@ -60,29 +62,11 @@ function employeeName(
 async function previewLeaveApprovalRoute(
   employee: Pick<
     EmployeeDocument,
-    '_id' | 'firstName' | 'lastName' | 'hrProfile' | 'reportingManagerId'
+    '_id' | 'firstName' | 'lastName' | 'hrProfile' | 'reportingManagerId' | 'approverSetup'
   >,
 ): Promise<LeaveApprovalRoutePreviewDto> {
-  const policy = employee.hrProfile?.departmentName
-    ? await DepartmentApprovalPolicy.findOne({
-        departmentName: employee.hrProfile.departmentName,
-      })
-        .lean()
-        .exec()
-    : null;
-  const approver1EmployeeId =
-    policy?.approver1EmployeeId ??
-    employee.hrProfile?.approver1EmployeeId ??
-    employee.reportingManagerId;
-  const approvalSteps: 1 | 2 = policy?.approvalSteps ?? 1;
-  const approver2EmployeeIds =
-    approvalSteps === 2
-      ? policy?.approver2EmployeeIds?.length
-        ? policy.approver2EmployeeIds
-        : policy?.approver2EmployeeId
-          ? [policy.approver2EmployeeId]
-          : []
-      : [];
+  const { approver1EmployeeId, approvalSteps, approver2EmployeeIds } =
+    await resolveApproversFor(employee);
   const approvers = await Employee.find({
     _id: { $in: [approver1EmployeeId, ...approver2EmployeeIds].filter(Boolean) },
     status: 'active',
@@ -219,11 +203,9 @@ export function canApproveLeave(user: AuthUser, employee: EmployeeDocument): boo
   if (String(employee.reportingManagerId) !== user.employeeId) return false;
   return user.grants.some(
     (grant) =>
-      ['REPORTING_MANAGER', 'SYSTEM_ADMIN'].includes(grant.roleCode) &&
       grant.permissions.includes('leave:approve') &&
-      (grant.scope.type === 'company' ||
-        (grant.scope.type === 'direct_reports' &&
-          (grant.scope.ids.length === 0 || grant.scope.ids.includes(String(employee._id))))),
+      grant.scope.type !== 'self' &&
+      grantCovers(grant, employee, user.employeeId),
   );
 }
 
@@ -330,26 +312,16 @@ export async function createLeave(
     rules,
     holidays: holidayDates,
   });
+  const resolved = await resolveApproversFor(employee);
   const policy = employee.hrProfile?.departmentName
-    ? await DepartmentApprovalPolicy.findOne({
-        departmentName: employee.hrProfile.departmentName,
-      })
+    ? await DepartmentApprovalPolicy.findOne({ departmentName: employee.hrProfile.departmentName })
+        .select({ version: 1 })
         .lean()
         .exec()
     : null;
-  const approver1EmployeeId =
-    policy?.approver1EmployeeId ??
-    employee.hrProfile?.approver1EmployeeId ??
-    employee.reportingManagerId;
-  const approvalSteps: 1 | 2 = policy?.approvalSteps ?? 1;
-  const configuredApprover2EmployeeIds =
-    approvalSteps === 2
-      ? policy?.approver2EmployeeIds?.length
-        ? policy.approver2EmployeeIds
-        : policy?.approver2EmployeeId
-          ? [policy.approver2EmployeeId]
-          : []
-      : [];
+  const approver1EmployeeId = resolved.approver1EmployeeId;
+  const approvalSteps: 1 | 2 = resolved.approvalSteps;
+  const configuredApprover2EmployeeIds = resolved.approver2EmployeeIds;
   const approver2EmployeeIds = configuredApprover2EmployeeIds.filter(
     (employeeId) => String(employeeId) !== String(employee._id),
   );
@@ -444,9 +416,12 @@ export async function createLeave(
       approver2EmployeeIds,
       approver2DisplayName: approver2s.length > 0 ? approver2s.map(employeeName).join(', ') : null,
       approver2DisplayNames: approver2s.map(employeeName),
-      approvalPolicyVersion: policy
-        ? `DEPARTMENT:${String(policy._id)}:v${policy.version}`
-        : APPROVAL_POLICY_VERSION,
+      approvalPolicyVersion:
+        resolved.source !== 'department'
+          ? `PERSON:${resolved.source}`
+          : policy
+            ? `DEPARTMENT:${String(policy._id)}:v${policy.version}`
+            : APPROVAL_POLICY_VERSION,
       decision: null,
       decisions: [],
       submittedAt: now,

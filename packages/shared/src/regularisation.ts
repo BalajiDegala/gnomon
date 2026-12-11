@@ -39,6 +39,10 @@ export const RegularisationRequestDtoSchema = z.object({
   requestedEnd: z.string().datetime(),
   requestedMinutes: z.number().int().positive(),
   reason: z.string(),
+  /** carry_forward: hours carried from the previous day's continuous work. */
+  kind: z.enum(['correction', 'carry_forward']).optional(),
+  carriedFromDate: z.string().date().nullable().optional(),
+  carriedMinutes: z.number().int().nonnegative().nullable().optional(),
   status: RegularisationStatusSchema,
   currentStep: z.number().int().min(1).max(3),
   approvalPolicyVersion: z.string(),

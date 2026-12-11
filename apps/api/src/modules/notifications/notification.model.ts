@@ -5,7 +5,7 @@ export interface NotificationDocument {
   _id: Types.ObjectId;
   recipientEmployeeId: Types.ObjectId;
   kind: NotificationKind;
-  entityType: 'leave' | 'user' | 'announcement';
+  entityType: 'leave' | 'user' | 'announcement' | 'attendance';
   entityId: Types.ObjectId;
   dedupeKey: string;
   title: string;
@@ -28,10 +28,18 @@ const notificationSchema = new Schema<NotificationDocument>(
         'user_provisioned',
         'announcement',
         'leave_credit',
+        'comp_off_approval_required',
+        'comp_off_decided',
+        'directory_sync',
+        'attendance_reminder',
       ],
       required: true,
     },
-    entityType: { type: String, enum: ['leave', 'user', 'announcement'], required: true },
+    entityType: {
+      type: String,
+      enum: ['leave', 'user', 'announcement', 'attendance'],
+      required: true,
+    },
     entityId: { type: Schema.Types.ObjectId, required: true },
     dedupeKey: { type: String, required: true, unique: true },
     title: { type: String, required: true, trim: true, maxlength: 160 },

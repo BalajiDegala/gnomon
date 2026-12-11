@@ -19,25 +19,86 @@ import { Role, RoleAssignment } from './role.model.js';
 import { SecurityAuditEvent } from './security-audit.model.js';
 import { ensureSystemRoles } from './system-roles.js';
 
-const allowedScopes: Record<RoleCode, ScopeType[]> = {
+const systemRoleScopes: Record<RoleCode, ScopeType[]> = {
   EMPLOYEE: ['self'],
-  REPORTING_MANAGER: ['direct_reports', 'company'],
-  LEAVE_APPROVER: ['self'],
+  REPORTING_MANAGER: ['direct_reports', 'attributes', 'company'],
+  LEAVE_APPROVER: ['self', 'attributes', 'company'],
   SHOW_MANAGER: ['show', 'company'],
-  HR: ['department', 'location', 'company'],
-  ATTENDANCE_ADMIN: ['department', 'location', 'company'],
+  HR: ['department', 'location', 'attributes', 'company'],
+  ATTENDANCE_ADMIN: ['department', 'location', 'attributes', 'company'],
   SYSTEM_ADMIN: ['company'],
 };
+const customRoleScopes: ScopeType[] = [
+  'self',
+  'direct_reports',
+  'location',
+  'attributes',
+  'company',
+];
 
-function assertSecurityAdministrator(user: AuthUser): void {
+/** The scopes a role can be given with (custom roles: any but shows/departments ids). */
+export function allowedScopesFor(roleCode: string): ScopeType[] {
+  return systemRoleScopes[roleCode as RoleCode] ?? customRoleScopes;
+}
+
+/** Managing accounts and roles needs "Roles & permissions" for everyone (company). */
+export function assertSecurityAdministrator(user: AuthUser): void {
   const allowed = user.grants.some(
-    (grant) => grant.roleCode === 'SYSTEM_ADMIN' && grant.scope.type === 'company',
+    (grant) => grant.permissions.includes('roles:manage') && grant.scope.type === 'company',
   );
   if (!allowed) {
     throw new HttpError(
       403,
-      'System Administrator company scope is required',
+      'Roles & permissions access for everyone is required',
       'SECURITY_ADMIN_REQUIRED',
+    );
+  }
+}
+
+/**
+ * People who can still manage roles for everyone through a directly assigned
+ * role (rules do not count), leaving out what is about to change.
+ */
+export async function countDirectRoleManagers(
+  exclude: { assignmentId?: string; userIds?: string[]; roleId?: string } = {},
+): Promise<number> {
+  const now = new Date();
+  const roles = await Role.find({ permissions: 'roles:manage' }).select({ _id: 1 }).lean().exec();
+  const roleIds = roles
+    .map((role) => role._id)
+    .filter((id) => !exclude.roleId || String(id) !== exclude.roleId);
+  const assignments = await RoleAssignment.find({
+    roleId: { $in: roleIds },
+    scopeType: 'company',
+    validFrom: { $lte: now },
+    $or: [{ validUntil: null }, { validUntil: { $gt: now } }],
+    ...(exclude.assignmentId ? { _id: { $ne: new Types.ObjectId(exclude.assignmentId) } } : {}),
+  })
+    .select({ userId: 1 })
+    .lean()
+    .exec();
+  const userIds = [...new Set(assignments.map((assignment) => String(assignment.userId)))].filter(
+    (id) => !exclude.userIds?.includes(id),
+  );
+  if (userIds.length === 0) return 0;
+  const users = await User.find({ _id: { $in: userIds }, status: 'active' })
+    .select({ employeeId: 1 })
+    .lean()
+    .exec();
+  return Employee.countDocuments({
+    _id: { $in: users.map((user) => user.employeeId) },
+    status: 'active',
+  });
+}
+
+export async function assertRoleManagerRemains(
+  exclude: Parameters<typeof countDirectRoleManagers>[0],
+): Promise<void> {
+  if ((await countDirectRoleManagers(exclude)) === 0) {
+    throw new HttpError(
+      409,
+      'At least one active person must keep a directly assigned role that can manage roles and permissions for everyone',
+      'LAST_ADMIN',
     );
   }
 }
@@ -161,6 +222,7 @@ export async function listSecurityDirectory(user: AuthUser): Promise<SecurityDir
                     roleName: role.name,
                     scopeType: assignment.scopeType,
                     scopeIds: assignment.scopeIds.map(String),
+                    conditions: assignment.conditions ?? [],
                     validFrom: assignment.validFrom.toISOString(),
                   },
                 ];
@@ -174,6 +236,7 @@ export async function listSecurityDirectory(user: AuthUser): Promise<SecurityDir
       code: role.code,
       name: role.name,
       permissions: role.permissions,
+      isSystem: role.isSystem,
     })),
     scopeOptions: {
       shows: shows.map((show) => ({ id: String(show._id), code: show.code, name: show.name })),
@@ -238,11 +301,17 @@ async function normalizeScopeIds(
   accountEmployeeId: Types.ObjectId,
   input: AssignSecurityRoleRequest,
 ): Promise<Types.ObjectId[]> {
-  if (!allowedScopes[input.roleCode].includes(input.scopeType)) {
+  if (!allowedScopesFor(input.roleCode).includes(input.scopeType)) {
     throw new HttpError(400, 'This scope is not valid for the selected role', 'INVALID_ROLE_SCOPE');
   }
   if (input.scopeType === 'self') return [accountEmployeeId];
   if (input.scopeType === 'company') return [];
+  if (input.scopeType === 'attributes') {
+    if (input.conditions.length === 0) {
+      throw new HttpError(400, 'Choose which people the role applies to', 'SCOPE_TARGET_REQUIRED');
+    }
+    return [];
+  }
   const ids = input.scopeIds.map((id) => new Types.ObjectId(id));
   if (input.scopeType !== 'direct_reports' && ids.length === 0) {
     throw new HttpError(400, 'At least one scope target is required', 'SCOPE_TARGET_REQUIRED');
@@ -282,12 +351,19 @@ export async function assignSecurityRole(
     Role.findOne({ code: input.roleCode }).lean().exec(),
   ]);
   if (!account) throw new HttpError(404, 'Account not found', 'ACCOUNT_NOT_FOUND');
-  if (!role) throw new HttpError(404, 'System role not found', 'ROLE_NOT_FOUND');
+  if (!role) throw new HttpError(404, 'Role not found', 'ROLE_NOT_FOUND');
   const scopeIds = await normalizeScopeIds(account.employeeId, input);
+  const conditions = input.scopeType === 'attributes' ? input.conditions : [];
   const assignment = await RoleAssignment.findOneAndUpdate(
     { userId: account._id, roleId: role._id, scopeType: input.scopeType, validUntil: null },
     {
-      $set: { scopeIds, validFrom: new Date(), validUntil: null, grantedBy: actor.id },
+      $set: {
+        scopeIds,
+        conditions,
+        validFrom: new Date(),
+        validUntil: null,
+        grantedBy: actor.id,
+      },
     },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   );
@@ -300,6 +376,7 @@ export async function assignSecurityRole(
       roleCode: role.code,
       scopeType: input.scopeType,
       scopeIds: scopeIds.map(String),
+      conditions,
     },
   });
   return listSecurityDirectory(actor);
@@ -326,6 +403,9 @@ export async function revokeSecurityRole(
       'SELF_LOCKOUT',
     );
   }
+  if (role?.permissions.includes('roles:manage') && assignment.scopeType === 'company') {
+    await assertRoleManagerRemains({ assignmentId });
+  }
   assignment.validUntil = new Date();
   await assignment.save();
   await SecurityAuditEvent.create({
@@ -348,6 +428,9 @@ export async function updateEmployeeAccount(
   }
   const account = await User.findById(userId).select('+passwordHash').exec();
   if (!account) throw new HttpError(404, 'Account not found', 'ACCOUNT_NOT_FOUND');
+  if (input.status && input.status !== 'active' && account.status === 'active') {
+    await assertRoleManagerRemains({ userIds: [userId] });
+  }
   if (input.status) account.status = input.status;
   if (input.temporaryPassword)
     account.passwordHash = await bcrypt.hash(input.temporaryPassword, 12);

@@ -1,4 +1,5 @@
 import type { ApprovalRouteImportResponse } from '@gnomon/shared';
+import { syncReportingManagers } from '../employees/approvers.service.js';
 import { Types } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
@@ -166,6 +167,7 @@ export async function importApprovalRoutesCsv(input: {
     departmentsUpdated += 1;
     twoStageDepartments += 1;
   }
+  if (departmentsUpdated) await syncReportingManagers();
 
   return {
     fileName: input.fileName,

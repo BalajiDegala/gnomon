@@ -20,9 +20,11 @@ import {
   DialogContent,
   DialogTitle,
   FormControl,
+  FormControlLabel,
   IconButton,
   InputAdornment,
   InputLabel,
+  Menu,
   MenuItem,
   Select,
   Stack,
@@ -33,9 +35,13 @@ import {
   Typography,
 } from '@mui/material';
 import {
+  CalendarCheck,
+  CalendarOff,
+  ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
   Download,
+  MapPin,
   Pencil,
   Plus,
   RotateCcw,
@@ -43,7 +49,9 @@ import {
   Rows4,
   Search,
   Trash2,
+  UserCheck,
   UserRoundCog,
+  UserCog,
   UserX,
   X,
 } from 'lucide-react';
@@ -51,19 +59,22 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 import {
   BulkPeopleActionDialog,
+  BulkPeopleChangeDialog,
   BulkPeopleResult,
   type BulkPeopleAction,
 } from '../components/BulkPeopleActionDialog';
 import { ColumnPicker } from '../components/data-view/ColumnPicker';
 import { DataGrid, type DataGridColumn } from '../components/data-view/DataGrid';
 import { MultiSelectFilter } from '../components/data-view/MultiSelectFilter';
+import { ApproverCell, ApproversDialog } from '../components/ApproversDialog';
 import { PageHeader } from '../components/data-view/PageHeader';
 import { PageTabs, type PageTab } from '../components/data-view/PageTabs';
 import { useAuth } from '../lib/auth';
 import { useStoredColumnOrder } from '../lib/column-order';
 import { downloadCsv } from '../lib/csv';
 import { readFormDraft, useSessionFormDraft } from '../lib/form-drafts';
-import { useEmployeeDirectory } from '../lib/people';
+import { useDepartmentNames, useEmployeeDirectory } from '../lib/people';
+import { useLocationAdministration } from '../lib/policies';
 import {
   buildPeopleExport,
   defaultPeopleSort,
@@ -79,7 +90,11 @@ import {
   peopleGroupFor,
   peopleGroupLabels,
   peopleGroupOptions,
+  LOCKED_APPROVERS,
   personApprovers,
+  personApproverSource,
+  personAttendance,
+  personAttendanceLabel,
   personContactEmail,
   personDepartment,
   personPrimaryApprover,
@@ -106,6 +121,12 @@ interface EmployeeFormState {
   joiningDate: string;
   probationStatus: ProbationStatus;
   probationEndDate: string;
+  /** "Count attendance (LOP)". */
+  countsAttendance: boolean;
+  /** First counted day (YYYY-MM-DD) when turning it on. */
+  countsAttendanceFrom: string;
+  /** '' = no location. */
+  locationId: string;
 }
 
 type EmployeeStatusFilter = 'all' | EmployeeStatus;
@@ -123,7 +144,15 @@ const emptyForm: EmployeeFormState = {
   joiningDate: '',
   probationStatus: 'confirmed',
   probationEndDate: '',
+  countsAttendance: false,
+  countsAttendanceFrom: '',
+  locationId: '',
 };
+
+/** Today's workday (it starts at 07:00 India time). */
+function todayWorkDate(): string {
+  return new Date(Date.now() + (330 - 420) * 60_000).toISOString().slice(0, 10);
+}
 
 interface EmployeeFormDraft {
   mode: 'create' | 'edit';
@@ -170,6 +199,9 @@ function formForEmployee(employee: EmployeeDirectoryItemDto): EmployeeFormState 
     joiningDate: employee.joiningDate ?? '',
     probationStatus: employee.probationStatus,
     probationEndDate: employee.probationEndDate ?? '',
+    countsAttendance: employee.attendance?.counted ?? false,
+    countsAttendanceFrom: employee.attendance?.from ?? '',
+    locationId: employee.location?.id ?? '',
   };
 }
 
@@ -265,6 +297,29 @@ export function PeoplePage() {
     parseList,
     serializeList,
   );
+  const [approverSourceFilter, setApproverSourceFilter] = useUrlQueryState(
+    'approverSource',
+    emptyList,
+    parseList,
+    serializeList,
+  );
+  const [attendanceFilter, setAttendanceFilter] = useUrlQueryState(
+    'attendance',
+    emptyList,
+    parseList,
+    serializeList,
+  );
+  const [approversOpen, setApproversOpen] = useState(false);
+  const [bulkMenu, setBulkMenu] = useState<HTMLElement | null>(null);
+  const departmentNames = useDepartmentNames();
+  const locationDirectory = useLocationAdministration();
+  const assignableLocations = useMemo(
+    () =>
+      locationDirectory.locations
+        .filter((location) => location.status === 'active' && location.canAssignEmployees)
+        .map((location) => ({ id: location.id, name: location.name })),
+    [locationDirectory.locations],
+  );
   const [groupBy, setGroupBy] = useUrlQueryState<PeopleGroupBy>('group', 'none', parseGroupBy);
   const [sortRules, setSortRules] = useUrlQueryState<readonly PeopleSortRule[]>(
     'sort',
@@ -330,14 +385,16 @@ export function PeoplePage() {
 
   const departments = useMemo(
     () =>
-      [
-        ...new Set(
-          directory.employees
-            .map(employeeDepartment)
-            .filter((name): name is string => Boolean(name)),
-        ),
-      ].sort((left, right) => left.localeCompare(right)),
-    [directory.employees],
+      departmentNames.departments.length
+        ? departmentNames.departments
+        : [
+            ...new Set(
+              directory.employees
+                .map(employeeDepartment)
+                .filter((name): name is string => Boolean(name)),
+            ),
+          ].sort((left, right) => left.localeCompare(right)),
+    [departmentNames.departments, directory.employees],
   );
   useEffect(() => writeStored(VISIBLE_COLUMNS_STORAGE_KEY, visibleColumns), [visibleColumns]);
   useEffect(() => writeStored(DENSITY_STORAGE_KEY, density), [density]);
@@ -365,8 +422,33 @@ export function PeoplePage() {
       facetOptions(
         directory.employees,
         (person) => ({ value: personPrimaryApprover(person) }),
-        'No leave approver',
+        'No approver',
       ),
+    [directory.employees],
+  );
+  const approverSourceOptions = useMemo(() => {
+    const count = (match: (person: EmployeeDirectoryItemDto) => boolean) =>
+      `${directory.employees.filter(match).length} people`;
+    return [
+      ...(['department', 'users_csv', 'manual'] as const).map((source) => ({
+        value: source,
+        label: { department: 'Department', users_csv: 'Users CSV', manual: 'Set by hand' }[source],
+        secondary: count((person) => personApproverSource(person) === source),
+      })),
+      {
+        value: LOCKED_APPROVERS,
+        label: 'Kept as it is',
+        secondary: count((person) => Boolean(person.approvers?.locked)),
+      },
+    ];
+  }, [directory.employees]);
+  const attendanceOptions = useMemo(
+    () =>
+      (['counted', 'not_counted'] as const).map((value) => ({
+        value,
+        label: value === 'counted' ? 'Counted' : 'Not counted',
+        secondary: `${directory.employees.filter((person) => personAttendance(person) === value).length} people`,
+      })),
     [directory.employees],
   );
   const locationOptions = useMemo(
@@ -388,12 +470,16 @@ export function PeoplePage() {
           designations: designationFilter,
           locations: locationFilter,
           approvers: approverFilter,
+          approverSources: approverSourceFilter,
+          attendance: attendanceFilter,
         }),
         sortRules,
         groupBy,
       ),
     [
       approverFilter,
+      attendanceFilter,
+      approverSourceFilter,
       departmentFilter,
       designationFilter,
       directory.employees,
@@ -414,7 +500,17 @@ export function PeoplePage() {
 
   useEffect(
     () => setPage(0),
-    [approverFilter, departmentFilter, designationFilter, groupBy, locationFilter, search, status],
+    [
+      approverFilter,
+      attendanceFilter,
+      approverSourceFilter,
+      departmentFilter,
+      designationFilter,
+      groupBy,
+      locationFilter,
+      search,
+      status,
+    ],
   );
   useEffect(() => setCollapsedGroups(new Set()), [groupBy]);
 
@@ -462,6 +558,7 @@ export function PeoplePage() {
       lastName: form.lastName,
       email: form.email,
       timezone: form.timezone,
+      countsAttendance: form.countsAttendance,
     };
     try {
       await directory.create(input);
@@ -499,6 +596,16 @@ export function PeoplePage() {
         probationStatus: form.probationStatus,
         probationEndDate:
           form.probationStatus === 'on_probation' ? form.probationEndDate || null : null,
+        ...(form.countsAttendance !== original.countsAttendance ||
+        (form.countsAttendance && form.countsAttendanceFrom !== original.countsAttendanceFrom)
+          ? {
+              countsAttendance: form.countsAttendance,
+              ...(form.countsAttendance && form.countsAttendanceFrom
+                ? { countsAttendanceFrom: form.countsAttendanceFrom }
+                : {}),
+            }
+          : {}),
+        ...(form.locationId !== original.locationId ? { locationId: form.locationId || null } : {}),
       });
       clearDraft();
       setEditing(null);
@@ -539,6 +646,8 @@ export function PeoplePage() {
     designationFilter.length > 0 ||
     locationFilter.length > 0 ||
     approverFilter.length > 0 ||
+    approverSourceFilter.length > 0 ||
+    attendanceFilter.length > 0 ||
     groupBy !== 'none';
   const clearFilters = () => {
     setSearch('');
@@ -547,6 +656,8 @@ export function PeoplePage() {
     setDesignationFilter([]);
     setLocationFilter([]);
     setApproverFilter([]);
+    setApproverSourceFilter([]);
+    setAttendanceFilter([]);
     setGroupBy('none');
   };
 
@@ -601,8 +712,20 @@ export function PeoplePage() {
       id: 'approver',
       label: peopleColumnLabels.approver,
       sortKey: 'approver',
+      minWidth: 200,
+      render: (employee) =>
+        employee.approvers ? (
+          <ApproverCell person={employee} which={1} />
+        ) : (
+          <CellText>{personApprovers(employee)}</CellText>
+        ),
+    },
+    approver2: {
+      id: 'approver2',
+      label: peopleColumnLabels.approver2,
+      sortKey: 'approver2',
       minWidth: 180,
-      render: (employee) => <CellText>{personApprovers(employee)}</CellText>,
+      render: (employee) => <ApproverCell person={employee} which={2} />,
     },
     location: {
       id: 'location',
@@ -610,6 +733,21 @@ export function PeoplePage() {
       sortKey: 'location',
       minWidth: 140,
       render: (employee) => <CellText>{employee.location?.name}</CellText>,
+    },
+    attendance: {
+      id: 'attendance',
+      label: peopleColumnLabels.attendance,
+      sortKey: 'attendance',
+      minWidth: 170,
+      render: (employee) => (
+        <Chip
+          size="small"
+          variant="outlined"
+          color={employee.attendance?.counted ? 'success' : 'warning'}
+          label={personAttendanceLabel(employee)}
+          data-testid={`attendance-${employee.employeeCode}`}
+        />
+      ),
     },
     card: {
       id: 'card',
@@ -667,6 +805,8 @@ export function PeoplePage() {
     });
   }, [directory.employees]);
 
+  /** Tick boxes: for bulk delete / deactivate, and for approvers. */
+  const canSelect = directory.canUpdate || directory.canManageApprovers;
   const selectableRows = viewRows.filter((employee) => employee.id !== user?.employeeId);
   const allShownSelected =
     selectableRows.length > 0 && selectableRows.every((employee) => selectedIds.has(employee.id));
@@ -689,7 +829,12 @@ export function PeoplePage() {
     });
   const employeesById = new Map(directory.employees.map((employee) => [employee.id, employee]));
   const bulkPeople = (bulkAction?.ids ?? []).flatMap((id) => employeesById.get(id) ?? []);
-  const runBulk = async (input: { password: string; excludeFromDirectorySync: boolean }) => {
+  const runBulk = async (input: {
+    password?: string;
+    excludeFromDirectorySync?: boolean;
+    countFrom?: string;
+    locationId?: string | null;
+  }) => {
     if (!bulkAction) return;
     try {
       const result = await directory.bulk({
@@ -708,7 +853,7 @@ export function PeoplePage() {
       // Shown in the dialog (e.g. wrong password); nothing was changed.
     }
   };
-  if (directory.canUpdate) {
+  if (canSelect) {
     const employeeColumn = allColumns.employee;
     allColumns.employee = {
       ...employeeColumn,
@@ -875,11 +1020,27 @@ export function PeoplePage() {
           sx={fieldSx}
         />
         <MultiSelectFilter
-          label="Leave approver"
+          label="Approver"
           values={approverFilter}
           options={approverOptions}
           onChange={setApproverFilter}
           width={190}
+          sx={fieldSx}
+        />
+        <MultiSelectFilter
+          label="Approvers from"
+          values={approverSourceFilter}
+          options={approverSourceOptions}
+          onChange={setApproverSourceFilter}
+          width={170}
+          sx={fieldSx}
+        />
+        <MultiSelectFilter
+          label="Attendance (LOP)"
+          values={attendanceFilter}
+          options={attendanceOptions}
+          onChange={setAttendanceFilter}
+          width={170}
           sx={fieldSx}
         />
         <MultiSelectFilter
@@ -993,7 +1154,7 @@ export function PeoplePage() {
           }}
         />
       )}
-      {directory.canUpdate && selectedIds.size > 0 && (
+      {canSelect && selectedIds.size > 0 && (
         <Stack
           direction={{ xs: 'column', sm: 'row' }}
           sx={{
@@ -1017,31 +1178,85 @@ export function PeoplePage() {
             Clear
           </Button>
           <Box sx={{ flex: 1 }} />
-          <Button
-            size="small"
-            variant="outlined"
-            color="warning"
-            startIcon={<UserX size={15} />}
-            onClick={() => {
-              directory.resetBulk();
-              setBulkAction({ action: 'deactivate', ids: [...selectedIds] });
-            }}
-          >
-            Set Inactive
-          </Button>
-          <Button
-            size="small"
-            variant="contained"
-            color="error"
-            startIcon={<Trash2 size={15} />}
-            onClick={() => {
-              directory.resetBulk();
-              setBulkAction({ action: 'delete', ids: [...selectedIds] });
-            }}
-          >
-            Delete {selectedIds.size}
-          </Button>
+          {directory.canManageApprovers && (
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<UserCog size={15} />}
+              onClick={() => setApproversOpen(true)}
+            >
+              Approvers…
+            </Button>
+          )}
+          {directory.canUpdate && (
+            <>
+              <Button
+                size="small"
+                variant="outlined"
+                endIcon={<ChevronDown size={15} />}
+                onClick={(event) => setBulkMenu(event.currentTarget)}
+                data-testid="bulk-change"
+              >
+                Change…
+              </Button>
+              <Menu anchorEl={bulkMenu} open={Boolean(bulkMenu)} onClose={() => setBulkMenu(null)}>
+                {(
+                  [
+                    ['activate', 'Activate', <UserCheck key="a" size={15} />],
+                    ['deactivate', 'Set Inactive', <UserX key="d" size={15} />],
+                    [
+                      'count_attendance',
+                      'Start counting attendance (LOP)…',
+                      <CalendarCheck key="c" size={15} />,
+                    ],
+                    [
+                      'stop_attendance',
+                      'Stop counting attendance (LOP)',
+                      <CalendarOff key="s" size={15} />,
+                    ],
+                    ['set_location', 'Set location…', <MapPin key="l" size={15} />],
+                  ] as const
+                ).map(([action, label, icon]) => (
+                  <MenuItem
+                    key={action}
+                    data-testid={`bulk-${action}`}
+                    onClick={() => {
+                      setBulkMenu(null);
+                      directory.resetBulk();
+                      setBulkAction({ action, ids: [...selectedIds] });
+                    }}
+                    sx={{ gap: 1, fontSize: 13 }}
+                  >
+                    {icon}
+                    {label}
+                  </MenuItem>
+                ))}
+              </Menu>
+              <Button
+                size="small"
+                variant="contained"
+                color="error"
+                startIcon={<Trash2 size={15} />}
+                onClick={() => {
+                  directory.resetBulk();
+                  setBulkAction({ action: 'delete', ids: [...selectedIds] });
+                }}
+              >
+                Delete {selectedIds.size}
+              </Button>
+            </>
+          )}
         </Stack>
+      )}
+      {approversOpen && (
+        <ApproversDialog
+          open
+          people={[...selectedIds].flatMap((id) => employeesById.get(id) ?? [])}
+          candidates={directory.employees}
+          busy={directory.isApproversUpdating}
+          onCancel={() => setApproversOpen(false)}
+          onApply={directory.updateApprovers}
+        />
       )}
 
       {directory.isLoading ? (
@@ -1087,6 +1302,7 @@ export function PeoplePage() {
         open={createOpen}
         form={form}
         isUpdating={directory.isUpdating}
+        showAttendance
         showEmployeeCode
         onChange={setForm}
         onClose={closeEmployeeForm}
@@ -1097,6 +1313,10 @@ export function PeoplePage() {
         open={Boolean(editing)}
         form={form}
         departments={departments}
+        strictDepartments={departmentNames.departments.length > 0}
+        locations={locationDirectory.canRead ? assignableLocations : undefined}
+        showAttendance
+        attendanceFromEditable
         isUpdating={directory.isUpdating}
         showStatus
         showHrFields
@@ -1106,9 +1326,23 @@ export function PeoplePage() {
         onDelete={editing && editing.id !== user?.employeeId ? deleteEditing : undefined}
       />
       <BulkPeopleActionDialog
-        open={Boolean(bulkAction)}
-        action={bulkAction?.action ?? 'delete'}
+        open={bulkAction?.action === 'delete' || bulkAction?.action === 'deactivate'}
+        action={bulkAction?.action === 'deactivate' ? 'deactivate' : 'delete'}
         people={bulkPeople}
+        busy={directory.isBulkUpdating}
+        error={directory.bulkError?.message}
+        onCancel={() => setBulkAction(null)}
+        onConfirm={(input) => void runBulk(input)}
+      />
+      <BulkPeopleChangeDialog
+        open={Boolean(bulkAction) && !isPasswordAction(bulkAction?.action)}
+        action={
+          bulkAction && !isPasswordAction(bulkAction.action)
+            ? (bulkAction.action as Exclude<BulkPeopleAction, 'delete' | 'deactivate'>)
+            : 'activate'
+        }
+        people={bulkPeople}
+        locations={assignableLocations}
         busy={directory.isBulkUpdating}
         error={directory.bulkError?.message}
         onCancel={() => setBulkAction(null)}
@@ -1118,11 +1352,19 @@ export function PeoplePage() {
   );
 }
 
+function isPasswordAction(action: BulkPeopleAction | undefined): boolean {
+  return action === 'delete' || action === 'deactivate';
+}
+
 function EmployeeDialog({
   title,
   open,
   form,
   departments = [],
+  strictDepartments = false,
+  locations,
+  showAttendance = false,
+  attendanceFromEditable = false,
   isUpdating,
   showEmployeeCode = false,
   showStatus = false,
@@ -1136,6 +1378,12 @@ function EmployeeDialog({
   open: boolean;
   form: EmployeeFormState;
   departments?: string[];
+  /** When departments exist, only they can be chosen. */
+  strictDepartments?: boolean;
+  locations?: { id: string; name: string }[];
+  /** Show "Count attendance (LOP)" (and its start date when editing). */
+  showAttendance?: boolean;
+  attendanceFromEditable?: boolean;
   isUpdating: boolean;
   showEmployeeCode?: boolean;
   showStatus?: boolean;
@@ -1147,6 +1395,7 @@ function EmployeeDialog({
 }) {
   const update = (field: keyof EmployeeFormState, value: string) =>
     onChange({ ...form, [field]: value });
+  const today = todayWorkDate();
   return (
     <Dialog open={open} onClose={isUpdating ? undefined : onClose} fullWidth maxWidth="sm">
       <Box component="form" onSubmit={(event) => void onSubmit(event)}>
@@ -1186,14 +1435,35 @@ function EmployeeDialog({
             />
             {showHrFields && (
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-                <Autocomplete
-                  freeSolo
-                  fullWidth
-                  options={departments}
-                  inputValue={form.departmentName}
-                  onInputChange={(_event, value) => update('departmentName', value)}
-                  renderInput={(params) => <TextField {...params} label="Department" required />}
-                />
+                {strictDepartments ? (
+                  <Autocomplete
+                    fullWidth
+                    options={departments}
+                    value={departments.includes(form.departmentName) ? form.departmentName : null}
+                    onChange={(_event, value) => update('departmentName', value ?? '')}
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label="Department"
+                        required
+                        helperText={
+                          form.departmentName && !departments.includes(form.departmentName)
+                            ? `"${form.departmentName}" is not a department yet: choose one, or add it in Departments & approvers`
+                            : 'Add new departments in Administration → Departments & approvers'
+                        }
+                      />
+                    )}
+                  />
+                ) : (
+                  <Autocomplete
+                    freeSolo
+                    fullWidth
+                    options={departments}
+                    inputValue={form.departmentName}
+                    onInputChange={(_event, value) => update('departmentName', value)}
+                    renderInput={(params) => <TextField {...params} label="Department" required />}
+                  />
+                )}
                 <TextField
                   fullWidth
                   label="Designation"
@@ -1259,6 +1529,74 @@ function EmployeeDialog({
                   )}
                 </Stack>
               </>
+            )}
+            {locations && (
+              <TextField
+                select
+                label="Location"
+                value={form.locationId}
+                onChange={(event) => update('locationId', event.target.value)}
+                helperText="Holidays and policies follow the location from today"
+                slotProps={{ htmlInput: { 'data-testid': 'employee-location' } }}
+              >
+                <MenuItem value="">No location</MenuItem>
+                {locations.map((location) => (
+                  <MenuItem key={location.id} value={location.id}>
+                    {location.name}
+                  </MenuItem>
+                ))}
+              </TextField>
+            )}
+            {showAttendance && (
+              <Box
+                sx={{
+                  p: 1.25,
+                  borderRadius: '10px',
+                  border: '1px solid var(--g-border)',
+                  bgcolor: 'var(--g-base)',
+                }}
+              >
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      checked={form.countsAttendance}
+                      onChange={(event) =>
+                        onChange({
+                          ...form,
+                          countsAttendance: event.target.checked,
+                          countsAttendanceFrom:
+                            event.target.checked && !form.countsAttendanceFrom
+                              ? today
+                              : form.countsAttendanceFrom,
+                        })
+                      }
+                      slotProps={{ input: { 'aria-label': 'Count attendance (LOP)' } }}
+                    />
+                  }
+                  label={
+                    <Typography sx={{ fontSize: 13.5, fontWeight: 700 }}>
+                      Count attendance (LOP)
+                    </Typography>
+                  }
+                />
+                <Typography sx={{ color: 'text.secondary', fontSize: 12, ml: 4 }}>
+                  {form.countsAttendance
+                    ? 'Every working day without biometric, card or timecard evidence becomes LOP.'
+                    : 'No LOP is created for this person. Tick it once they are confirmed as a real employee.'}
+                </Typography>
+                {attendanceFromEditable && form.countsAttendance && (
+                  <TextField
+                    size="small"
+                    type="date"
+                    label="Count from"
+                    value={form.countsAttendanceFrom}
+                    onChange={(event) => update('countsAttendanceFrom', event.target.value)}
+                    helperText="Today, or up to 92 days back"
+                    sx={{ mt: 1.25, ml: 4, width: 220 }}
+                    slotProps={{ inputLabel: { shrink: true }, htmlInput: { max: today } }}
+                  />
+                )}
+              </Box>
             )}
             <TextField
               label="Timezone"

@@ -10,6 +10,7 @@ import {
   Clock3,
   FileClock,
   Fingerprint,
+  Hourglass,
   Gauge,
   LayoutDashboard,
   LifeBuoy,
@@ -33,6 +34,7 @@ export type AppView =
   | 'system-events'
   | 'leave-approvals'
   | 'regularisation-approvals'
+  | 'comp-off-approvals'
   | 'shows'
   | 'people'
   | 'administration'
@@ -54,6 +56,7 @@ export const appViewPaths: Record<AppView, string> = {
   'system-events': '/system-events',
   'leave-approvals': '/leave-approvals',
   'regularisation-approvals': '/regularisation-approvals',
+  'comp-off-approvals': '/comp-off-approvals',
   shows: '/shows',
   people: '/people',
   administration: '/administration',
@@ -160,6 +163,12 @@ const managerNavigation: NavigationItem[] = [
     requiredPermissions: ['regularisation:approve'],
   },
   {
+    id: 'comp-off-approvals',
+    label: 'Comp off approvals',
+    icon: Hourglass,
+    requiredPermissions: ['leave:approve'],
+  },
+  {
     id: 'shows',
     label: 'Shows',
     icon: FileClock,
@@ -178,7 +187,20 @@ const administrationNavigation: NavigationItem[] = [
     id: 'administration',
     label: 'Administration',
     icon: Settings2,
-    requiredPermissions: ['policy:manage', 'imports:create', 'employee:update', 'audit:read'],
+    requiredPermissions: [
+      'policy:manage',
+      'imports:create',
+      'employee:update',
+      'audit:read',
+      'roles:manage',
+      'approvers:manage',
+      'settings:organisation',
+      'settings:directory',
+      'settings:communication',
+      'settings:system',
+      'overtime:read',
+      'overtime:manage',
+    ],
   },
 ];
 

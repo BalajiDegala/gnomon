@@ -2,8 +2,11 @@ import type {
   BulkEmployeeActionRequest,
   BulkEmployeeActionResult,
   CreateEmployeeRequest,
+  DepartmentNamesDto,
   EmployeeDirectoryDto,
   EmployeeDirectoryItemDto,
+  UpdateApproversRequest,
+  UpdateApproversResult,
   UpdateEmployeeRequest,
 } from '@gnomon/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -41,7 +44,12 @@ export function useEmployeeDirectory() {
         method: 'PATCH',
         body: JSON.stringify(input),
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['employees', 'directory'] }),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['employees', 'directory'] }),
+        queryClient.invalidateQueries({ queryKey: ['administration', 'locations'] }),
+        queryClient.invalidateQueries({ queryKey: ['attendance-details'] }),
+      ]),
   });
 
   const remove = useMutation({
@@ -60,11 +68,26 @@ export function useEmployeeDirectory() {
       Promise.all([
         queryClient.invalidateQueries({ queryKey: ['employees'] }),
         queryClient.invalidateQueries({ queryKey: ['administration', 'ldap'] }),
+        queryClient.invalidateQueries({ queryKey: ['administration', 'locations'] }),
+        queryClient.invalidateQueries({ queryKey: ['attendance-details'] }),
       ]),
+  });
+
+  const approvers = useMutation({
+    mutationFn: (input: UpdateApproversRequest) =>
+      request<{ result: UpdateApproversResult }>('/api/v1/employees/approvers', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }).then((response) => response.result),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['employees'] }),
   });
 
   return {
     canRead,
+    canManageApprovers: query.data?.directory.canManageApprovers ?? false,
+    /** Set approvers by hand, back to the department, or keep / stop keeping. */
+    updateApprovers: approvers.mutateAsync,
+    isApproversUpdating: approvers.isPending,
     canCreate: query.data?.directory.canCreate ?? false,
     canUpdate: query.data?.directory.canUpdate ?? false,
     employees: query.data?.directory.employees ?? [],
@@ -81,4 +104,17 @@ export function useEmployeeDirectory() {
     bulkError: bulk.error,
     resetBulk: bulk.reset,
   };
+}
+
+/** Department names a person can be placed in (from Departments & approvers). */
+export function useDepartmentNames() {
+  const { request, user } = useAuth();
+  const canRead = user?.permissions.includes('employee:read') ?? false;
+  const query = useQuery({
+    queryKey: ['departments', 'names'],
+    queryFn: () => request<DepartmentNamesDto>('/api/v1/employees/departments'),
+    enabled: canRead,
+    staleTime: 60_000,
+  });
+  return { departments: query.data?.departments ?? [], isLoading: query.isLoading };
 }

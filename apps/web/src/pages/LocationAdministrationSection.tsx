@@ -15,9 +15,9 @@ import {
   Typography,
 } from '@mui/material';
 import { Building2, Check, MapPin, Search, UserRoundCog } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 
-import { useEmployeeLocationAdministration, useLocationAdministration } from '../lib/policies';
+import { useLocationAdministration } from '../lib/policies';
 
 export function LocationAdministrationSection({
   directory,
@@ -26,19 +26,6 @@ export function LocationAdministrationSection({
 }) {
   const [locationCode, setLocationCode] = useState('');
   const [locationName, setLocationName] = useState('');
-  const [employeeCode, setEmployeeCode] = useState('');
-  const [searchedEmployeeCode, setSearchedEmployeeCode] = useState('');
-  const [selectedLocationId, setSelectedLocationId] = useState('');
-  const employeeLocation = useEmployeeLocationAdministration(searchedEmployeeCode);
-  const assignableLocations = directory.locations.filter(
-    (location) => location.status === 'active' && location.canAssignEmployees,
-  );
-
-  useEffect(() => {
-    if (employeeLocation.employee) {
-      setSelectedLocationId(employeeLocation.employee.locationId ?? '');
-    }
-  }, [employeeLocation.employee]);
 
   const createLocation = async (event: FormEvent) => {
     event.preventDefault();
@@ -56,7 +43,6 @@ export function LocationAdministrationSection({
   return (
     <Stack spacing={1.5}>
       {directory.error && <Alert severity="error">{directory.error.message}</Alert>}
-      {employeeLocation.error && <Alert severity="error">{employeeLocation.error.message}</Alert>}
       <Box
         sx={{
           display: 'grid',
@@ -193,111 +179,21 @@ export function LocationAdministrationSection({
           </CardContent>
         </Card>
 
-        {employeeLocation.canManage && (
-          <Card sx={{ boxShadow: 'none' }}>
-            <CardContent sx={{ p: { xs: 2.5, md: 3 } }}>
-              <Stack direction="row" sx={{ alignItems: 'center', gap: 1.1 }}>
-                <UserRoundCog size={19} color="var(--g-pn)" />
-                <Box>
-                  <Typography sx={{ fontSize: 15, fontWeight: 820 }}>Employee location</Typography>
-                  <Typography sx={{ color: 'text.secondary', fontSize: 11 }}>
-                    Effective today with historical assignments retained
-                  </Typography>
-                </Box>
-              </Stack>
-              <Stack
-                component="form"
-                direction={{ xs: 'column', sm: 'row' }}
-                sx={{ mt: 2, gap: 1 }}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setSearchedEmployeeCode(employeeCode.trim().toUpperCase());
-                }}
-              >
-                <TextField
-                  fullWidth
-                  size="small"
-                  label="Location employee code"
-                  value={employeeCode}
-                  onChange={(event) => setEmployeeCode(event.target.value.toUpperCase())}
-                  slotProps={{ htmlInput: { maxLength: 50 } }}
-                  required
-                />
-                <Button type="submit" variant="outlined" startIcon={<Search size={15} />}>
-                  Load employee
-                </Button>
-              </Stack>
-
-              {employeeLocation.isLoading ? (
-                <Box sx={{ py: 5, textAlign: 'center' }}>
-                  <CircularProgress size={23} />
-                </Box>
-              ) : employeeLocation.employee ? (
-                <Stack spacing={1.5} sx={{ mt: 2 }}>
-                  <Box
-                    sx={{
-                      p: 1.5,
-                      borderRadius: 2,
-                      bgcolor: 'var(--g-base)',
-                      boxShadow: 'var(--g-inset-sm)',
-                    }}
-                  >
-                    <Typography sx={{ fontSize: 12.5, fontWeight: 800 }}>
-                      {employeeLocation.employee.employeeDisplayName}
-                    </Typography>
-                    <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
-                      {employeeLocation.employee.employeeCode} · current:{' '}
-                      {employeeLocation.employee.locationName ?? 'Unassigned'}
-                    </Typography>
-                  </Box>
-                  <FormControl fullWidth size="small">
-                    <InputLabel id="employee-location-label">Assigned location</InputLabel>
-                    <Select
-                      labelId="employee-location-label"
-                      label="Assigned location"
-                      value={selectedLocationId}
-                      onChange={(event) => setSelectedLocationId(event.target.value)}
-                    >
-                      {employeeLocation.canClear && <MenuItem value="">Unassigned</MenuItem>}
-                      {assignableLocations.map((location) => (
-                        <MenuItem key={location.id} value={location.id}>
-                          {location.code} · {location.name}
-                        </MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
-                  <Button
-                    variant="contained"
-                    disabled={
-                      employeeLocation.isUpdating ||
-                      selectedLocationId === (employeeLocation.employee.locationId ?? '')
-                    }
-                    startIcon={
-                      employeeLocation.isUpdating ? (
-                        <CircularProgress size={15} />
-                      ) : (
-                        <Check size={16} />
-                      )
-                    }
-                    onClick={() =>
-                      void employeeLocation
-                        .update(selectedLocationId || null)
-                        .catch(() => undefined)
-                    }
-                  >
-                    Assign effective today
-                  </Button>
-                </Stack>
-              ) : (
-                <Typography
-                  sx={{ py: 5, textAlign: 'center', color: 'text.secondary', fontSize: 12 }}
-                >
-                  Load an employee to review or change the current location.
-                </Typography>
-              )}
-            </CardContent>
-          </Card>
-        )}
+        <Card sx={{ boxShadow: 'none' }}>
+          <CardContent sx={{ p: { xs: 2.5, md: 3 } }}>
+            <Stack direction="row" sx={{ alignItems: 'center', gap: 1.1 }}>
+              <UserRoundCog size={18} />
+              <Typography sx={{ fontSize: 15, fontWeight: 820 }}>Who works where</Typography>
+            </Stack>
+            <Typography sx={{ mt: 1, color: 'text.secondary', fontSize: 12.5 }}>
+              Set a person's location on the People page: Edit → Location, or tick several people
+              and use Change… → Set location.
+            </Typography>
+            <Button href="/people" size="small" variant="outlined" sx={{ mt: 1.5 }}>
+              Open People
+            </Button>
+          </CardContent>
+        </Card>
       </Box>
     </Stack>
   );

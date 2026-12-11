@@ -578,6 +578,29 @@ describe.skipIf(!baseUri)('session features with MongoDB', () => {
       ).rejects.toMatchObject({ status: 409 });
     });
 
+    it('asks about a timecard left running over a weekend day too', async () => {
+      const autoStop = await import('../src/modules/timecard/auto-stop.service.js');
+      const { listAttendanceActionItems } =
+        await import('../src/modules/timecard/action-items.service.js');
+      const person = await employee('TCD020');
+      // Sunday 2026-11-22 from 11:00 India time, still running on Monday.
+      await WorkSession.create({
+        employeeId: person._id,
+        workDate: '2026-11-22',
+        startedAt: new Date('2026-11-22T05:30:00Z'),
+        status: 'running',
+        startMetadata: metadata,
+      });
+      const now = new Date('2026-11-23T06:00:00Z');
+      expect(await autoStop.autoStopStaleSessions(now)).toEqual({ stopped: 1 });
+      const pending = await listAttendanceActionItems(String(person._id), now);
+      expect(
+        pending.items.find((item) => item.workDate === '2026-11-22')?.autoStopped,
+      ).toMatchObject({
+        stoppedAt: '2026-11-23T01:30:00.000Z',
+      });
+    });
+
     it('continues the timecard from 07:00 when the employee was still working', async () => {
       const autoStop = await import('../src/modules/timecard/auto-stop.service.js');
       const user = 'aaaaaaaaaaaaaaaaaaaaaaaa';

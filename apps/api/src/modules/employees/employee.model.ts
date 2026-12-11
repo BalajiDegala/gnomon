@@ -40,6 +40,19 @@ export interface EmployeeDocument {
     importedAt: Date;
   } | null;
   status: 'active' | 'inactive';
+  /** YYYY-MM-DD the person was last set Inactive; null while active. */
+  deactivatedOn?: string | null;
+  /**
+   * "Count attendance (LOP)": only people with this on get a daily attendance
+   * row (LOP until evidence arrives), and only from `from`. Unset on records
+   * created before the setting existed; ensureAttendanceCounting fills it in.
+   */
+  attendanceCounting?: {
+    counted: boolean;
+    from: string | null;
+    changedAt: Date | null;
+    changedByUserId: Types.ObjectId | null;
+  } | null;
   /** How availability is shown to colleagues; see the availability module. */
   availabilityMode?: 'auto' | 'busy' | 'available';
   /** Drives leave policy; contract staff follow a different policy. */
@@ -49,6 +62,20 @@ export interface EmployeeDocument {
   probationStatus?: 'on_probation' | 'confirmed';
   /** YYYY-MM-DD; probation is confirmed automatically on this date. */
   probationEndDate?: string | null;
+  /**
+   * Where this person's leave approvers come from. Unset or `department`: the
+   * department's approvers (Departments & approvers). `users_csv` / `manual`:
+   * the approvers stored here. `locked` ("Keep as it is") stops users.csv
+   * imports from changing them.
+   */
+  approverSetup?: {
+    source: 'department' | 'users_csv' | 'manual';
+    approver1EmployeeId: Types.ObjectId | null;
+    approver2EmployeeIds: Types.ObjectId[];
+    locked: boolean;
+    updatedAt: Date | null;
+    updatedByUserId: Types.ObjectId | null;
+  } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -121,6 +148,19 @@ const employeeSchema = new Schema<EmployeeDocument>(
       default: null,
     },
     status: { type: String, enum: ['active', 'inactive'], default: 'active', required: true },
+    deactivatedOn: { type: String, default: null, match: /^\d{4}-\d{2}-\d{2}$/ },
+    attendanceCounting: {
+      type: new Schema(
+        {
+          counted: { type: Boolean, required: true, default: false },
+          from: { type: String, default: null, match: /^\d{4}-\d{2}-\d{2}$/ },
+          changedAt: { type: Date, default: null },
+          changedByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     availabilityMode: {
       type: String,
       enum: ['auto', 'busy', 'available'],
@@ -134,11 +174,31 @@ const employeeSchema = new Schema<EmployeeDocument>(
       default: 'confirmed',
     },
     probationEndDate: { type: String, default: null, match: /^\d{4}-\d{2}-\d{2}$/ },
+    approverSetup: {
+      type: new Schema(
+        {
+          source: {
+            type: String,
+            enum: ['department', 'users_csv', 'manual'],
+            required: true,
+            default: 'department',
+          },
+          approver1EmployeeId: { type: Schema.Types.ObjectId, ref: 'Employee', default: null },
+          approver2EmployeeIds: [{ type: Schema.Types.ObjectId, ref: 'Employee' }],
+          locked: { type: Boolean, required: true, default: false },
+          updatedAt: { type: Date, default: null },
+          updatedByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
   },
   { timestamps: true },
 );
 
 employeeSchema.index({ reportingManagerId: 1, status: 1 });
+employeeSchema.index({ status: 1, 'attendanceCounting.counted': 1 });
 employeeSchema.index({ 'hrProfile.userId': 1 }, { sparse: true });
 employeeSchema.index({ 'hrProfile.departmentName': 1, status: 1 });
 employeeSchema.index({ 'attendanceIdentity.personnelId': 1 }, { unique: true, sparse: true });

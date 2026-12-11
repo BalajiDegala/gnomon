@@ -18,7 +18,7 @@ const queryKey = ['administration', 'ldap'];
 export function useLdapSettings() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
-  const canManage = user?.permissions.includes('policy:manage') ?? false;
+  const canManage = user?.permissions.includes('settings:directory') ?? false;
   const query = useQuery({
     queryKey,
     queryFn: () => request<LdapResponse>('/api/v1/administration/ldap'),

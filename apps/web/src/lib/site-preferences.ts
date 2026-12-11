@@ -11,7 +11,7 @@ import { useAuth } from './auth';
 export function useSitePreferencesTransfer() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
-  const canManage = user?.permissions.includes('policy:manage') ?? false;
+  const canManage = user?.permissions.includes('settings:system') ?? false;
   const exportFile = useMutation({
     mutationFn: () =>
       request<{ file: SitePreferencesFile }>('/api/v1/administration/site-preferences/export').then(

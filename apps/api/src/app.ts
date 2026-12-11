@@ -20,6 +20,7 @@ import {
   leaveRouter,
 } from './modules/leaves/leave.routes.js';
 import { notificationRouter } from './modules/notifications/notification.routes.js';
+import { overtimeRouter } from './modules/overtime/overtime.routes.js';
 import {
   approvalPolicyAdministrationRouter,
   employeeLocationAdministrationRouter,
@@ -90,6 +91,7 @@ app.use('/api/v1/leaves', leaveAttachmentRouter);
 app.use('/api/v1/leaves', leaveRouter);
 app.use('/api/v1/approvals/leaves', leaveApprovalRouter);
 app.use('/api/v1/notifications', notificationRouter);
+app.use('/api/v1/overtime', overtimeRouter);
 app.use('/api/v1/administration/holidays', holidayAdministrationRouter);
 app.use('/api/v1/administration/approval-policies', approvalPolicyAdministrationRouter);
 app.use('/api/v1/administration/locations', locationAdministrationRouter);

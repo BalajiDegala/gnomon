@@ -28,7 +28,7 @@ tipsRouter.get('/', async (_request, response) => {
 
 /** Administrators turn tips on/off and tune their timing in Site preferences. */
 export const tipsAdministrationRouter = Router();
-tipsAdministrationRouter.use(requireAuth, requirePermission('policy:manage'));
+tipsAdministrationRouter.use(requireAuth, requirePermission('settings:communication'));
 tipsAdministrationRouter.put('/', async (request, response) => {
   const input = TipsSettingsSchema.parse(request.body);
   await TipsSettings.findOneAndUpdate(

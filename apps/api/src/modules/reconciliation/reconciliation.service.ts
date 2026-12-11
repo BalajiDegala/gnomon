@@ -18,6 +18,10 @@ import { workContextFromSessions, type WorkContextSource } from '../timecard/tim
 import { WorkSession } from '../timecard/work-session.model.js';
 import { TimeEntry } from '../timesheets/time-entry.model.js';
 import { RegularisationRequest } from '../regularisations/regularisation.model.js';
+import {
+  AttendanceOverride,
+  type AttendanceOverrideDocument,
+} from './attendance-override.model.js';
 import { DailyTimecard } from './daily-timecard.model.js';
 
 export const SOURCE_MISMATCH_TOLERANCE_MINUTES = 15;
@@ -422,6 +426,44 @@ function ensureIndexes(): Promise<unknown> {
   return indexesReady;
 }
 
+/** Applies an HR correction (present / half day / LOP) to a calculated day. */
+function applyOverride(
+  persisted: Record<string, unknown>,
+  override: Pick<AttendanceOverrideDocument, 'status' | 'byUserId' | 'updatedAt'>,
+) {
+  const calculated = persisted.calculated as {
+    status: string;
+    payableMinutes: number;
+    requiredMinutes: number;
+    differenceMinutes: number;
+    attendanceStart: Date | string | null;
+    attendanceEnd: Date | string | null;
+  };
+  const required = calculated.requiredMinutes;
+  const minutes =
+    override.status === 'present' ? required : override.status === 'half_day' ? required / 2 : 0;
+  persisted.calculated = {
+    ...calculated,
+    status:
+      override.status === 'present'
+        ? 'present'
+        : override.status === 'half_day'
+          ? 'partial'
+          : 'absent',
+    payableMinutes: Math.round(minutes),
+    differenceMinutes: Math.round(minutes) - required,
+  };
+  persisted.finalisation = {
+    isFinal: true,
+    finalSource: 'hr_override',
+    finalStart: calculated.attendanceStart,
+    finalEnd: calculated.attendanceEnd,
+    finalMinutes: Math.round(minutes),
+    finalisedBy: override.byUserId,
+    finalisedAt: override.updatedAt,
+  };
+}
+
 export async function reconcileDailyTimecard(
   employeeId: string,
   workDate = getWorkDate(new Date()),
@@ -431,7 +473,7 @@ export async function reconcileDailyTimecard(
   if (workDate > getWorkDate(now)) {
     throw new HttpError(400, 'A future work date cannot be reconciled', 'FUTURE_WORK_DATE');
   }
-  const [events, sessions, timeEntries, regularisations, approvedLeave, holiday] =
+  const [events, sessions, timeEntries, regularisations, approvedLeave, holiday, override] =
     await Promise.all([
       AttendanceEvent.find({ employeeId, workDate, removedAt: null })
         .select({ source: 1, eventType: 1, occurredAt: 1 })
@@ -466,6 +508,7 @@ export async function reconcileDailyTimecard(
         .lean()
         .exec(),
       findApplicableHoliday(employeeId, workDate),
+      AttendanceOverride.findOne({ employeeId, workDate, active: true }).lean().exec(),
     ]);
   const calculation = calculateDailyReconciliation({
     workDate,
@@ -539,6 +582,9 @@ export async function reconcileDailyTimecard(
               finalisedAt: null,
             },
   };
+
+  // An HR correction has the last word on the day's result.
+  if (override) applyOverride(persistedCalculation, override);
 
   const record = await DailyTimecard.findOneAndUpdate(
     { employeeId, workDate },

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { RoleCodeSchema, ScopeTypeSchema } from './authorization.js';
+import { AccessConditionSchema, AnyRoleCodeSchema, ScopeTypeSchema } from './authorization.js';
 import {
   EmployeeAttendanceIdentityDtoSchema,
   EmployeeHrProfileDtoSchema,
@@ -11,18 +11,20 @@ const ObjectIdStringSchema = z.string().regex(/^[a-f\d]{24}$/i, 'A valid identif
 
 export const SecurityRoleDtoSchema = z.object({
   id: z.string(),
-  code: RoleCodeSchema,
+  code: z.string(),
   name: z.string(),
   permissions: z.array(z.string()),
+  isSystem: z.boolean().default(true),
 });
 export type SecurityRoleDto = z.infer<typeof SecurityRoleDtoSchema>;
 
 export const SecurityRoleAssignmentDtoSchema = z.object({
   id: z.string(),
-  roleCode: RoleCodeSchema,
+  roleCode: z.string(),
   roleName: z.string(),
   scopeType: ScopeTypeSchema,
   scopeIds: z.array(z.string()),
+  conditions: z.array(AccessConditionSchema).default([]),
   validFrom: z.string().datetime(),
 });
 export type SecurityRoleAssignmentDto = z.infer<typeof SecurityRoleAssignmentDtoSchema>;
@@ -75,9 +77,11 @@ export const ProvisionEmployeeAccountRequestSchema = z.object({
 export type ProvisionEmployeeAccountRequest = z.infer<typeof ProvisionEmployeeAccountRequestSchema>;
 
 export const AssignSecurityRoleRequestSchema = z.object({
-  roleCode: RoleCodeSchema,
+  roleCode: AnyRoleCodeSchema,
   scopeType: ScopeTypeSchema,
   scopeIds: z.array(ObjectIdStringSchema).max(100).default([]),
+  /** For scope `attributes`: the people the role applies to. */
+  conditions: z.array(AccessConditionSchema).max(10).default([]),
 });
 export type AssignSecurityRoleRequest = z.infer<typeof AssignSecurityRoleRequestSchema>;
 

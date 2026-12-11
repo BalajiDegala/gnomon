@@ -1,5 +1,6 @@
 import {
   defaultLdapSyncExclusions,
+  getWorkDate,
   isExcludedFromSync,
   ldapSyncNoEmpIdReason,
   type LdapSyncResult,
@@ -11,6 +12,7 @@ import { Types } from 'mongoose';
 import pino from 'pino';
 
 import { HttpError } from '../../middleware/errors.js';
+import { removeLopFrom } from '../employees/attendance-counting.service.js';
 import { Employee, type EmployeeDocument } from '../employees/employee.model.js';
 import { Notification } from '../notifications/notification.model.js';
 import { Role, RoleAssignment } from '../roles/role.model.js';
@@ -137,7 +139,7 @@ async function administratorRecipients(): Promise<
   Array<{ employeeId: Types.ObjectId; email: string }>
 > {
   const roles = await Role.find({
-    $or: [{ code: 'SYSTEM_ADMIN' }, { permissions: 'policy:manage' }],
+    $or: [{ code: 'SYSTEM_ADMIN' }, { permissions: 'settings:directory' }],
   })
     .select({ _id: 1 })
     .lean()
@@ -174,7 +176,7 @@ async function notifyAdministrators(
       ? 'New user from Active Directory'
       : 'Directory sign-in linked to an existing person';
     const message = createdEmployee
-      ? `${name} (${employee.employeeCode}) signed in with Active Directory and was added with the Employee role.`
+      ? `${name} (${employee.employeeCode}) signed in with Active Directory and was added with the Employee role. Attendance (LOP) is not counted for them until you tick "Count attendance (LOP)" on the People page.`
       : `${name} (${employee.employeeCode}) now signs in with Active Directory and has the Employee role.`;
     if (recipients.length) {
       await Notification.bulkWrite(
@@ -207,7 +209,7 @@ async function notifyAdministrators(
       await sendMail({
         to: emails,
         subject: `Gnomon: ${title}`,
-        text: `${message}\n\nReview their department and roles in Gnomon under People and Administration.`,
+        text: `${message}\n\nReview their department, location and roles in Gnomon under People and Administration.`,
       });
     }
   } catch (error) {
@@ -255,6 +257,14 @@ async function createEmployeeFromProfile(profile: LdapProfile) {
     profileSource: 'ldap',
     hrProfile: hrProfileFromDirectory(profile, email),
     status: 'active',
+    // No LOP until an administrator ticks "Count attendance (LOP)" for them:
+    // the directory also holds service and test accounts.
+    attendanceCounting: {
+      counted: false,
+      from: null,
+      changedAt: new Date(),
+      changedByUserId: null,
+    },
   });
   return created;
 }
@@ -417,19 +427,26 @@ export async function syncDirectory(
     people = await listDirectoryPeople(settings);
   } catch (error) {
     result.message = `Could not read the directory: ${describeLdapError(error)}`;
-    if (!options.dryRun) await saveLdapSyncResult(result);
+    if (!options.dryRun) {
+      await saveLdapSyncResult(result);
+      await notifySyncFailure(result, settings.notifyAdmins);
+    }
     return result;
   }
   result.directoryUsers = people.length;
   if (people.length === 0) {
     result.message = 'The directory returned nobody for this search; nothing was changed';
-    if (!options.dryRun) await saveLdapSyncResult(result);
+    if (!options.dryRun) {
+      await saveLdapSyncResult(result);
+      await notifySyncFailure(result, settings.notifyAdmins);
+    }
     return result;
   }
 
   const enabledDns = new Set<string>();
   const keptUserIds = new Set<string>();
   const createdPeople: string[] = [];
+  const reactivatedNames: string[] = [];
   const excluded = settings.sync?.excluded ?? defaultLdapSyncExclusions;
 
   for (const person of people) {
@@ -461,6 +478,7 @@ export async function syncDirectory(
         if (existing.user.deactivatedBySync) {
           result.reactivated += 1;
           sample('reactivated', name, person.username);
+          reactivatedNames.push(name);
           if (!options.dryRun) {
             existing.user.status = 'active';
             existing.user.deactivatedBySync = false;
@@ -469,7 +487,7 @@ export async function syncDirectory(
             await existing.user.save();
             await Employee.updateOne(
               { _id: existing.user.employeeId },
-              { $set: { status: 'active' } },
+              { $set: { status: 'active', deactivatedOn: null } },
             ).exec();
           }
         } else {
@@ -561,7 +579,12 @@ export async function syncDirectory(
       user.deactivatedBySync = true;
       user.tokenVersion += 1;
       await user.save();
-      await Employee.updateOne({ _id: user.employeeId }, { $set: { status: 'inactive' } }).exec();
+      const deactivatedOn = getWorkDate(now);
+      await Employee.updateOne(
+        { _id: user.employeeId, status: 'active' },
+        { $set: { status: 'inactive', deactivatedOn } },
+      ).exec();
+      await removeLopFrom(user.employeeId, deactivatedOn);
       await SecurityAuditEvent.create({
         actorUserId: user._id,
         targetUserId: user._id,
@@ -588,7 +611,11 @@ export async function syncDirectory(
 
   if (!options.dryRun) {
     await saveLdapSyncResult(result);
-    await notifySyncChanges(result, createdPeople, disabledNames);
+    await notifySyncChanges(
+      result,
+      { added: createdPeople, disabled: disabledNames, reactivated: reactivatedNames },
+      settings.notifyAdmins,
+    );
   }
   return result;
 }
@@ -628,47 +655,136 @@ async function refreshDirectoryProfile(
   return true;
 }
 
-async function notifySyncChanges(result: LdapSyncResult, added: string[], disabled: string[]) {
-  if (!added.length && !disabled.length && !result.heldBack && !result.reactivated) return;
+interface SyncNotice {
+  kind: 'user_provisioned' | 'directory_sync';
+  title: string;
+  message: string;
+  href: string;
+  /** Extra lines for the email only (full name lists). */
+  detail?: string[];
+}
+
+function nameList(names: string[], limit = 8): string {
+  return (
+    names.slice(0, limit).join(', ') +
+    (names.length > limit ? ` and ${names.length - limit} more` : '')
+  );
+}
+
+/**
+ * Tells administrators what a directory sync changed or why it failed: one
+ * in-app notification per kind of change, and (with "Email admins about
+ * directory changes" on) one email with the full lists.
+ */
+async function notifyDirectoryNotices(at: string, notices: SyncNotice[], email: boolean) {
+  if (notices.length === 0) return;
   try {
     const recipients = await administratorRecipients();
-    const list = (names: string[]) =>
-      names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
-    const message = [
-      added.length ? `Added: ${list(added)}.` : '',
-      disabled.length ? `Disabled: ${list(disabled)}.` : '',
-      result.reactivated ? `Re-enabled: ${result.reactivated}.` : '',
-      result.heldBack
-        ? `${result.heldBack} accounts were NOT disabled because that is too many at once; check the directory settings.`
-        : '',
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .slice(0, 500);
-    const key = `ldap-sync:${result.at}`;
-    await Notification.bulkWrite(
-      recipients.map((recipient) => ({
-        updateOne: {
-          filter: { dedupeKey: `${key}:${String(recipient.employeeId)}` },
-          update: {
-            $setOnInsert: {
-              recipientEmployeeId: recipient.employeeId,
-              kind: 'user_provisioned' as const,
-              entityType: 'user' as const,
-              entityId: recipient.employeeId,
-              dedupeKey: `${key}:${String(recipient.employeeId)}`,
-              title: 'Directory sync changed people',
-              message,
-              href: '/people',
-              readAt: null,
+    const rows = notices.flatMap((notice, index) =>
+      recipients.map((recipient) => {
+        const dedupeKey = `ldap-sync:${at}:${index}:${String(recipient.employeeId)}`;
+        return {
+          updateOne: {
+            filter: { dedupeKey },
+            update: {
+              $setOnInsert: {
+                recipientEmployeeId: recipient.employeeId,
+                kind: notice.kind,
+                entityType: 'user' as const,
+                entityId: recipient.employeeId,
+                dedupeKey,
+                title: notice.title.slice(0, 160),
+                message: notice.message.slice(0, 500),
+                href: notice.href,
+                readAt: null,
+              },
             },
+            upsert: true,
           },
-          upsert: true,
-        },
-      })),
-      { ordered: false },
+        };
+      }),
     );
+    if (rows.length) await Notification.bulkWrite(rows, { ordered: false });
+    const emails = recipients
+      .map((recipient) => recipient.email)
+      .filter((address) => !address.endsWith('.invalid'));
+    if (email && emails.length) {
+      const subject =
+        notices.length === 1
+          ? `Gnomon: ${notices[0]!.title}`
+          : `Gnomon: directory sync — ${notices.map((notice) => notice.title).join('; ')}`;
+      const text = [
+        ...notices.flatMap((notice) => [
+          notice.title,
+          notice.message,
+          ...(notice.detail ?? []),
+          '',
+        ]),
+        'Open Gnomon → People to review them.',
+      ].join('\n');
+      const sent = await sendMail({ to: emails, subject: subject.slice(0, 200), text });
+      if (!sent.sent) logger.warn({ reason: sent.reason }, 'Directory sync email not sent');
+    }
   } catch (error) {
     logger.warn({ error }, 'Could not notify administrators about the directory sync');
   }
+}
+
+async function notifySyncChanges(
+  result: LdapSyncResult,
+  people: { added: string[]; disabled: string[]; reactivated: string[] },
+  email: boolean,
+) {
+  const notices: SyncNotice[] = [];
+  if (people.added.length) {
+    notices.push({
+      kind: 'user_provisioned',
+      title: `${people.added.length} new ${people.added.length === 1 ? 'person' : 'people'} from Active Directory`,
+      message: `${nameList(people.added)}. Attendance (LOP) is not counted for them yet: check their department and location, then tick "Count attendance (LOP)", or deactivate accounts you do not want.`,
+      href: '/people?attendance=not_counted&status=active',
+      detail: people.added.length > 8 ? [`All: ${people.added.join(', ')}`] : [],
+    });
+  }
+  if (people.disabled.length) {
+    notices.push({
+      kind: 'directory_sync',
+      title: `${people.disabled.length} ${people.disabled.length === 1 ? 'person' : 'people'} deactivated (disabled in Active Directory)`,
+      message: `${nameList(people.disabled)}. They can no longer sign in and get no LOP from today.`,
+      href: '/people?status=inactive',
+      detail: people.disabled.length > 8 ? [`All: ${people.disabled.join(', ')}`] : [],
+    });
+  }
+  if (people.reactivated.length) {
+    notices.push({
+      kind: 'directory_sync',
+      title: `${people.reactivated.length} ${people.reactivated.length === 1 ? 'person' : 'people'} re-enabled from Active Directory`,
+      message: `${nameList(people.reactivated)} can sign in again.`,
+      href: '/people?status=active',
+    });
+  }
+  if (result.heldBack) {
+    notices.push({
+      kind: 'directory_sync',
+      title: 'Directory sync stopped a mass deactivation',
+      message: `${result.heldBack} accounts were NOT disabled because that is more than ${Math.round(MAX_DEACTIVATION_SHARE * 100)}% at once. Check the base DN and filter in Administration → Directory.`,
+      href: '/administration?section=directory',
+    });
+  }
+  await notifyDirectoryNotices(result.at, notices, email);
+}
+
+/** A sync that could not run. */
+async function notifySyncFailure(result: LdapSyncResult, email: boolean) {
+  await notifyDirectoryNotices(
+    result.at,
+    [
+      {
+        kind: 'directory_sync',
+        title: 'Directory sync failed',
+        message: `${result.message}. Nobody was added or disabled.`,
+        href: '/administration?section=directory',
+      },
+    ],
+    email,
+  );
 }

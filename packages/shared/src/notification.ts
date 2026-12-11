@@ -7,6 +7,10 @@ export const NotificationKindSchema = z.enum([
   'user_provisioned',
   'announcement',
   'leave_credit',
+  'comp_off_approval_required',
+  'comp_off_decided',
+  'directory_sync',
+  'attendance_reminder',
 ]);
 export type NotificationKind = z.infer<typeof NotificationKindSchema>;
 

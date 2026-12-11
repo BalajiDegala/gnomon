@@ -1,4 +1,9 @@
-import type { BulkEmployeeActionResult, EmployeeDirectoryItemDto } from '@gnomon/shared';
+import {
+  bulkEmployeeActionLabels,
+  type BulkEmployeeAction,
+  type BulkEmployeeActionResult,
+  type EmployeeDirectoryItemDto,
+} from '@gnomon/shared';
 import {
   Alert,
   Box,
@@ -10,14 +15,18 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  MenuItem,
   Stack,
   TextField,
   Typography,
 } from '@mui/material';
-import { Lock, Trash2, UserX } from 'lucide-react';
+import { CalendarCheck, CalendarOff, Lock, MapPin, Trash2, UserCheck, UserX } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 
-export type BulkPeopleAction = 'delete' | 'deactivate';
+export type BulkPeopleAction = BulkEmployeeAction;
+
+/** Actions that need the administrator's password. */
+export const passwordActions: ReadonlySet<BulkPeopleAction> = new Set(['delete', 'deactivate']);
 
 /**
  * Confirms deleting or deactivating many people. The administrator must type
@@ -33,7 +42,7 @@ export function BulkPeopleActionDialog({
   onConfirm,
 }: {
   open: boolean;
-  action: BulkPeopleAction;
+  action: 'delete' | 'deactivate';
   people: Pick<EmployeeDirectoryItemDto, 'id' | 'displayName' | 'employeeCode'>[];
   busy: boolean;
   error?: string;
@@ -152,6 +161,167 @@ export function BulkPeopleActionDialog({
   );
 }
 
+const resultVerbs: Record<BulkPeopleAction, string> = {
+  delete: 'deleted',
+  deactivate: 'set to Inactive',
+  activate: 'made Active',
+  count_attendance: 'now counted for attendance (LOP)',
+  stop_attendance: 'no longer counted for attendance (LOP)',
+  set_location: 'moved to the new location',
+};
+
+function PeopleList({
+  people,
+}: {
+  people: Pick<EmployeeDirectoryItemDto, 'id' | 'displayName' | 'employeeCode'>[];
+}) {
+  return (
+    <Box
+      sx={{
+        maxHeight: 150,
+        overflowY: 'auto',
+        p: 1,
+        border: '1px solid var(--g-border)',
+        borderRadius: '10px',
+        fontSize: 12.5,
+      }}
+    >
+      {people.map((person) => (
+        <Typography key={person.id} noWrap sx={{ fontSize: 12.5 }}>
+          {person.displayName}{' '}
+          <Box component="span" sx={{ color: 'text.secondary', fontFamily: 'var(--g-mono)' }}>
+            {person.employeeCode}
+          </Box>
+        </Typography>
+      ))}
+    </Box>
+  );
+}
+
+function todayIndia(): string {
+  // Gnomon's workday starts at 07:00 India time.
+  const shifted = new Date(Date.now() + (330 - 420) * 60_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+/**
+ * Confirms a change that needs no password: Activate, start or stop counting
+ * attendance (LOP), or set the location.
+ */
+export function BulkPeopleChangeDialog({
+  open,
+  action,
+  people,
+  locations,
+  busy,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  action: Exclude<BulkPeopleAction, 'delete' | 'deactivate'>;
+  people: Pick<EmployeeDirectoryItemDto, 'id' | 'displayName' | 'employeeCode'>[];
+  locations: { id: string; name: string }[];
+  busy: boolean;
+  error?: string;
+  onCancel: () => void;
+  onConfirm: (input: { countFrom?: string; locationId?: string | null }) => void;
+}) {
+  const [countFrom, setCountFrom] = useState(todayIndia());
+  const [locationId, setLocationId] = useState('');
+  useEffect(() => {
+    if (open) {
+      setCountFrom(todayIndia());
+      setLocationId('');
+    }
+  }, [open]);
+  const count = people.length;
+  const icon = {
+    activate: <UserCheck size={19} />,
+    count_attendance: <CalendarCheck size={19} />,
+    stop_attendance: <CalendarOff size={19} />,
+    set_location: <MapPin size={19} />,
+  }[action];
+  const explanation = {
+    activate:
+      'Active people can sign in again (unless their directory account is disabled). Attendance (LOP) is counted only for people who have it switched on.',
+    count_attendance:
+      'From the chosen day, every working day without biometric, card or timecard evidence becomes LOP for these people. Days already passed are filled in straight away.',
+    stop_attendance:
+      'No more LOP days are created for these people, and automatic LOP days with no evidence are removed. Days with attendance, leave or requests are kept.',
+    set_location: 'Holidays and policies follow the new location from today.',
+  }[action];
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    if (action === 'count_attendance') onConfirm({ countFrom });
+    else if (action === 'set_location') onConfirm({ locationId: locationId || null });
+    else onConfirm({});
+  };
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onCancel} fullWidth maxWidth="sm">
+      <Box component="form" onSubmit={submit} data-testid="bulk-change-dialog">
+        <DialogTitle sx={{ fontSize: 18, fontWeight: 850 }}>
+          <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+            {icon}
+            {bulkEmployeeActionLabels[action]}: {count} {count === 1 ? 'person' : 'people'}
+          </Stack>
+        </DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={1.75}>
+            {error && <Alert severity="error">{error}</Alert>}
+            <Alert severity={action === 'stop_attendance' ? 'warning' : 'info'}>
+              {explanation}
+            </Alert>
+            <PeopleList people={people} />
+            {action === 'count_attendance' && (
+              <TextField
+                size="small"
+                type="date"
+                label="Count from"
+                value={countFrom}
+                onChange={(event) => setCountFrom(event.target.value)}
+                helperText="Today, or up to 92 days back."
+                slotProps={{ inputLabel: { shrink: true }, htmlInput: { max: todayIndia() } }}
+              />
+            )}
+            {action === 'set_location' && (
+              <TextField
+                select
+                size="small"
+                label="Location"
+                value={locationId}
+                onChange={(event) => setLocationId(event.target.value)}
+              >
+                <MenuItem value="">No location</MenuItem>
+                {locations.map((location) => (
+                  <MenuItem key={location.id} value={location.id}>
+                    {location.name}
+                  </MenuItem>
+                ))}
+              </TextField>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button color="inherit" onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="contained"
+            color={action === 'stop_attendance' ? 'warning' : 'primary'}
+            disabled={busy || (action === 'count_attendance' && !countFrom)}
+            startIcon={busy ? <CircularProgress size={15} color="inherit" /> : undefined}
+          >
+            {bulkEmployeeActionLabels[action]}
+          </Button>
+        </DialogActions>
+      </Box>
+    </Dialog>
+  );
+}
+
 /** What happened, including people left unchanged and why. */
 export function BulkPeopleResult({
   result,
@@ -163,7 +333,7 @@ export function BulkPeopleResult({
   onClose: () => void;
 }) {
   const deactivatable = result.failed.filter((person) => person.canDeactivate);
-  const verb = result.action === 'delete' ? 'deleted' : 'set to Inactive';
+  const verb = resultVerbs[result.action];
   return (
     <Alert
       severity={result.failed.length ? 'warning' : 'success'}

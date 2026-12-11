@@ -30,6 +30,7 @@ import {
   type LeaveSheetResult,
   type ProbationStatus,
   type RunMonthlyCreditRequest,
+  formatCompOffDays,
 } from '@gnomon/shared';
 import { Types } from 'mongoose';
 
@@ -1064,12 +1065,91 @@ export async function grantCompOff(
     {
       employeeId: employee._id,
       key: dedupeKey,
-      title: `${parsed.days === 1 ? '1 day' : 'Half a day'} of comp off added`,
+      title: `${formatCompOffDays(parsed.days)} of comp off added`,
       message: `For working on ${parsed.workedDate}. Use it by ${expiresOn}.`,
     },
   ]);
   const entry = await LeaveLedgerEntry.findOne({ dedupeKey }).lean().orFail().exec();
   return toLedgerDto(entry, new Map([[String(employee._id), employee]]));
+}
+
+/**
+ * Comp off earned on the Overtime page or from a request: credited with the
+ * policy's expiry. `key` keeps each credit unique (one per day, plus one per
+ * adjustment). Returns false when this credit was already posted.
+ */
+export async function creditOvertimeCompOff(
+  input: {
+    employeeId: Types.ObjectId;
+    workedDate: string;
+    days: number;
+    reason: string;
+    key: string;
+  },
+  actor: Actor,
+  now = new Date(),
+): Promise<boolean> {
+  const policy = await getLeavePolicy();
+  const today = indiaDate(now);
+  const employee = await Employee.findById(input.employeeId).lean().exec();
+  if (!employee) throw new HttpError(404, 'Employee not found', 'EMPLOYEE_NOT_FOUND');
+  const block = leaveTypeBlockReason(
+    'comp_off',
+    { employmentType: employmentOf(employee), probationStatus: 'confirmed' },
+    policy,
+  );
+  if (block) throw new HttpError(409, block, 'LEAVE_TYPE_NOT_ALLOWED');
+  const expiresOn = addDays(input.workedDate, policy.compOffExpiryDays);
+  const added = await postEntries(
+    [
+      {
+        employeeId: input.employeeId,
+        leaveType: 'comp_off',
+        year: Number(today.slice(0, 4)),
+        days: input.days,
+        kind: 'comp_off_grant',
+        reason: input.reason,
+        dedupeKey: input.key,
+        workedDate: input.workedDate,
+        expiresOn: expiresOn > today ? expiresOn : addDays(today, 1),
+      },
+    ],
+    actor,
+  );
+  if (added > 0) {
+    await notifyCredits([
+      {
+        employeeId: input.employeeId,
+        key: input.key,
+        title: `${formatCompOffDays(input.days)} of comp off added`,
+        message: `For working on ${input.workedDate}. Use it by ${expiresOn > today ? expiresOn : addDays(today, 1)}.`,
+      },
+    ]);
+  }
+  return added > 0;
+}
+
+/** Takes back comp off when an admin lowers a grant. */
+export async function debitOvertimeCompOff(
+  input: { employeeId: Types.ObjectId; days: number; reason: string; key: string },
+  actor: Actor,
+  now = new Date(),
+): Promise<boolean> {
+  const added = await postEntries(
+    [
+      {
+        employeeId: input.employeeId,
+        leaveType: 'comp_off',
+        year: Number(indiaDate(now).slice(0, 4)),
+        days: -Math.abs(input.days),
+        kind: 'balance_adjustment',
+        reason: input.reason,
+        dedupeKey: input.key,
+      },
+    ],
+    actor,
+  );
+  return added > 0;
 }
 
 /**

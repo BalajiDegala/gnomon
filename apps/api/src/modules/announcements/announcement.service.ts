@@ -17,7 +17,7 @@ import { Announcement, type AnnouncementDocument } from './announcement.model.js
 const DAY_MS = 24 * 60 * 60_000;
 
 /** Roles that may message everyone; people with direct reports or approvees may too. */
-const SENDER_ROLES = new Set<RoleCode>([
+const SENDER_ROLES = new Set<string>([
   'REPORTING_MANAGER',
   'SHOW_MANAGER',
   'HR',

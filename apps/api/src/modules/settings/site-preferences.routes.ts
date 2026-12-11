@@ -6,7 +6,7 @@ import { exportSitePreferences, importSitePreferences } from './site-preferences
 
 /** Download / upload every site preference as JSON (passwords are never included). */
 export const sitePreferencesAdministrationRouter = Router();
-sitePreferencesAdministrationRouter.use(requireAuth, requirePermission('policy:manage'));
+sitePreferencesAdministrationRouter.use(requireAuth, requirePermission('settings:system'));
 
 sitePreferencesAdministrationRouter.get('/export', async (_request, response) => {
   response.json({ file: await exportSitePreferences() });

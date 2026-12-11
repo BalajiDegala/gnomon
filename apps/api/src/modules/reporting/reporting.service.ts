@@ -6,7 +6,7 @@ import {
   type WorkforceReportDto,
   type WorkforceReportQuery,
 } from '@gnomon/shared';
-import type { InferSchemaType, QueryFilter } from 'mongoose';
+import type { InferSchemaType, QueryFilter, Types } from 'mongoose';
 
 import { HttpError } from '../../middleware/errors.js';
 import { Employee } from '../employees/employee.model.js';
@@ -20,6 +20,9 @@ import {
   attendanceReportDepartment,
   attendanceReportEmployees,
 } from './attendance-report-identity.js';
+import { isDefaultLopRow, isLopCounted } from '../employees/attendance-counting.service.js';
+import { Location } from '../employees/location.model.js';
+import { AttendanceOverride } from '../reconciliation/attendance-override.model.js';
 
 const REPORT_PERMISSIONS = ['attendance:all:read', 'attendance:team:read', 'audit:read'] as const;
 
@@ -65,7 +68,14 @@ export async function buildWorkforceReport(
     // excluded from the employee-facing report population.
     $and: [scope, { profileSource: { $ne: 'system' } }],
   })
-    .select({ employeeCode: 1, firstName: 1, lastName: 1, status: 1 })
+    .select({
+      employeeCode: 1,
+      firstName: 1,
+      lastName: 1,
+      status: 1,
+      attendanceCounting: 1,
+      deactivatedOn: 1,
+    })
     .lean()
     .exec();
   const employeeIds = employees.map((employee) => employee._id);
@@ -115,22 +125,28 @@ export async function buildWorkforceReport(
     };
   };
 
-  const attendance: WorkforceReportDto['attendance'] = timecards.map((timecard) => {
-    const calculated = timecard.calculated;
-    return {
-      id: String(timecard._id),
-      ...employeeDetails(timecard.employeeId),
-      workDate: timecard.workDate,
-      status: calculated?.status ?? 'absent',
-      primarySource: calculated?.primarySource ?? 'none',
-      payableMinutes: calculated?.payableMinutes ?? 0,
-      requiredMinutes: calculated?.requiredMinutes ?? 540,
-      differenceMinutes: calculated?.differenceMinutes ?? -540,
-      requiresReview: calculated?.requiresReview ?? true,
-      anomalies: calculated?.anomalies ?? [],
-      finalSource: timecard.finalisation?.finalSource ?? 'calculated',
-    };
-  });
+  const attendance: WorkforceReportDto['attendance'] = timecards
+    .filter(
+      (timecard) =>
+        !isDefaultLopRow(timecard) ||
+        isLopCounted(employeeById.get(String(timecard.employeeId)), timecard.workDate),
+    )
+    .map((timecard) => {
+      const calculated = timecard.calculated;
+      return {
+        id: String(timecard._id),
+        ...employeeDetails(timecard.employeeId),
+        workDate: timecard.workDate,
+        status: calculated?.status ?? 'absent',
+        primarySource: calculated?.primarySource ?? 'none',
+        payableMinutes: calculated?.payableMinutes ?? 0,
+        requiredMinutes: calculated?.requiredMinutes ?? 540,
+        differenceMinutes: calculated?.differenceMinutes ?? -540,
+        requiresReview: calculated?.requiresReview ?? true,
+        anomalies: calculated?.anomalies ?? [],
+        finalSource: timecard.finalisation?.finalSource ?? 'calculated',
+      };
+    });
   const leave: WorkforceReportDto['leave'] = leaveRequests.map((request) => ({
     id: String(request._id),
     ...employeeDetails(request.employeeId),
@@ -212,7 +228,12 @@ function isoInstant(value: unknown): string | null {
 
 export async function buildAttendanceDetails(
   user: AuthUser,
-  input: AttendanceDetailsQuery,
+  input: {
+    month?: AttendanceDetailsQuery['month'];
+    dateFrom?: string;
+    dateTo?: string;
+    includeInactive?: boolean;
+  },
 ): Promise<AttendanceDetailsDto> {
   const scope = await buildEmployeeScopeFilter(user, [...REPORT_PERMISSIONS]);
   const employees = await Employee.find({
@@ -230,6 +251,12 @@ export async function buildAttendanceDetails(
       hrProfile: 1,
       biometricProfile: 1,
       attendanceIdentity: 1,
+      attendanceCounting: 1,
+      deactivatedOn: 1,
+      employmentType: 1,
+      locationId: 1,
+      reportingManagerId: 1,
+      createdAt: 1,
     })
     .sort({ firstName: 1, lastName: 1, employeeCode: 1 })
     .lean()
@@ -309,14 +336,17 @@ export async function buildAttendanceDetails(
   )[0];
   const latestRecordedMonth = latestTimecard?.workDate.slice(0, 7) ?? null;
   const month =
+    (input.dateFrom ? input.dateFrom.slice(0, 7) : undefined) ??
     input.month ??
     widestCoverageMonth?.month ??
     latestRecordedMonth ??
     getWorkDate(new Date()).slice(0, 7);
-  const monthStart = `${month}-01`;
-  const monthEnd = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0))
-    .toISOString()
-    .slice(0, 10);
+  const monthStart = input.dateFrom ?? `${month}-01`;
+  const monthEnd =
+    input.dateTo ??
+    new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0))
+      .toISOString()
+      .slice(0, 10);
   const timecards = await DailyTimecard.find({
     ...recordedAttendanceFilter,
     employeeId: { $in: employeeIds },
@@ -326,8 +356,26 @@ export async function buildAttendanceDetails(
     .lean()
     .exec();
 
-  const rows: AttendanceDetailsDto['rows'] = timecards.map((timecard) => {
+  // Inactive people are hidden unless asked for, and automatic LOP days that do
+  // not count (attendance not counted for the person, or after they left) never show.
+  const visibleTimecards = timecards.filter((timecard) => {
     const employee = employeeById.get(String(timecard.employeeId));
+    if (!input.includeInactive && employee?.status === 'inactive') return false;
+    return !isDefaultLopRow(timecard) || isLopCounted(employee, timecard.workDate);
+  });
+  const extras = await attendanceExtras(employees, visibleTimecards, monthStart, monthEnd);
+  const rows: AttendanceDetailsDto['rows'] = visibleTimecards.map((timecard) => {
+    const employee = employeeById.get(String(timecard.employeeId));
+    const window = timecard.window;
+    const start = timecard.calculated?.attendanceStart ?? null;
+    const end = timecard.calculated?.attendanceEnd ?? null;
+    const minutesBetween = (later: Date | null | undefined, earlier: Date | null | undefined) =>
+      later && earlier
+        ? Math.max(0, Math.round((later.getTime() - earlier.getTime()) / 60_000))
+        : 0;
+    const working = !['weekend', 'holiday', 'leave'].includes(timecard.calculated?.status ?? '');
+    const person = employee ? extras.people.get(String(employee._id)) : undefined;
+    const override = extras.overrides.get(`${String(timecard.employeeId)}:${timecard.workDate}`);
     const biometric = timecard.sourceSummary?.biometric;
     const accessCard = timecard.sourceSummary?.accessCard;
     const website = timecard.sourceSummary?.website;
@@ -343,7 +391,11 @@ export async function buildAttendanceDetails(
       departmentName: attendanceReportDepartment(employee),
       workDate: timecard.workDate,
       status: calculated?.status ?? 'absent',
-      requiresReview: calculated?.requiresReview ?? true,
+      // A day HR has decided needs no more review.
+      requiresReview:
+        timecard.finalisation?.finalSource === 'hr_override'
+          ? false
+          : (calculated?.requiresReview ?? true),
       biometric: {
         status: biometric?.status ?? 'none',
         firstAt: isoInstant(biometric?.firstAt),
@@ -385,6 +437,20 @@ export async function buildAttendanceDetails(
             ? [timecard.workContext.workMode]
             : [],
       },
+      designation: person?.designation ?? null,
+      locationName: person?.locationName ?? null,
+      employmentType: person?.employmentType ?? null,
+      reportingManagerName: person?.reportingManagerName ?? null,
+      employeeStatus: employee?.status ?? 'active',
+      expectedStart: isoInstant(window?.expectedStart),
+      expectedEnd: isoInstant(window?.expectedEnd),
+      attendanceStart: isoInstant(start),
+      attendanceEnd: isoInstant(end),
+      requiredMinutes: timecard.calculated?.requiredMinutes ?? 540,
+      lateMinutes: working ? minutesBetween(start, window?.expectedStart) : 0,
+      earlyMinutes: working && end ? minutesBetween(window?.expectedEnd, end) : 0,
+      finalSource: timecard.finalisation?.finalSource ?? 'calculated',
+      override: override ?? null,
     };
   });
   const recordedEmployees = new Set(rows.map((row) => row.employeeId));
@@ -419,5 +485,117 @@ export async function buildAttendanceDetails(
       timesheetDays: rows.filter((row) => row.timesheets.entryCount > 0).length,
     },
     rows,
+    dateFrom: monthStart,
+    dateTo: monthEnd,
+    canOverride: user.permissions.includes('attendance:override'),
+    people: employees
+      .filter(
+        (employee) =>
+          ['users_csv', 'manual', 'ldap'].includes(employee.profileSource) &&
+          (input.includeInactive || employee.status === 'active'),
+      )
+      .map((employee) => {
+        const person = extras.people.get(String(employee._id));
+        const counting = employee.attendanceCounting;
+        const countedFrom = counting
+          ? counting.counted
+            ? (counting.from ?? null)
+            : null
+          : ['users_csv', 'manual'].includes(employee.profileSource) && employee.createdAt
+            ? getWorkDate(employee.createdAt)
+            : null;
+        return {
+          id: String(employee._id),
+          employeeCode: employee.employeeCode,
+          displayName:
+            employee.hrProfile?.fullName ?? `${employee.firstName} ${employee.lastName}`.trim(),
+          status: employee.status,
+          departmentName: attendanceReportDepartment(employee),
+          designation: person?.designation ?? null,
+          locationName: person?.locationName ?? null,
+          employmentType: person?.employmentType ?? null,
+          reportingManagerName: person?.reportingManagerName ?? null,
+          countedFrom,
+          deactivatedOn: employee.deactivatedOn ?? null,
+        };
+      }),
+  };
+}
+
+/** Location, manager and job details of the people shown, and HR corrections in the range. */
+async function attendanceExtras(
+  employees: Array<{
+    _id: Types.ObjectId;
+    hrProfile?: { designation?: string | null } | null;
+    biometricProfile?: { designation?: string | null } | null;
+    employmentType?: 'permanent' | 'contract';
+    locationId?: Types.ObjectId | null;
+    reportingManagerId?: Types.ObjectId | null;
+  }>,
+  timecards: Array<{ employeeId: unknown; workDate: string }>,
+  from: string,
+  to: string,
+) {
+  const locationIds = employees.flatMap((employee) => employee.locationId ?? []);
+  const managerIds = employees.flatMap((employee) => employee.reportingManagerId ?? []);
+  const employeeIds = [...new Set(timecards.map((row) => String(row.employeeId)))];
+  const [locations, managers, overrides] = await Promise.all([
+    locationIds.length
+      ? Location.find({ _id: { $in: locationIds } })
+          .select({ name: 1 })
+          .lean()
+          .exec()
+      : [],
+    managerIds.length
+      ? Employee.find({ _id: { $in: managerIds } })
+          .select({ firstName: 1, lastName: 1, 'hrProfile.fullName': 1 })
+          .lean()
+          .exec()
+      : [],
+    employeeIds.length
+      ? AttendanceOverride.find({
+          employeeId: { $in: employeeIds },
+          workDate: { $gte: from, $lte: to },
+          active: true,
+        })
+          .lean()
+          .exec()
+      : [],
+  ]);
+  const locationName = new Map(locations.map((location) => [String(location._id), location.name]));
+  const managerName = new Map(
+    managers.map((manager) => [
+      String(manager._id),
+      manager.hrProfile?.fullName ?? `${manager.firstName} ${manager.lastName}`.trim(),
+    ]),
+  );
+  return {
+    people: new Map(
+      employees.map((employee) => [
+        String(employee._id),
+        {
+          designation:
+            employee.hrProfile?.designation || employee.biometricProfile?.designation || null,
+          locationName: employee.locationId
+            ? (locationName.get(String(employee.locationId)) ?? null)
+            : null,
+          employmentType: employee.employmentType ?? null,
+          reportingManagerName: employee.reportingManagerId
+            ? (managerName.get(String(employee.reportingManagerId)) ?? null)
+            : null,
+        },
+      ]),
+    ),
+    overrides: new Map(
+      overrides.map((override) => [
+        `${String(override.employeeId)}:${override.workDate}`,
+        {
+          status: override.status,
+          reason: override.reason,
+          byName: override.byName,
+          at: override.updatedAt.toISOString(),
+        },
+      ]),
+    ),
   };
 }

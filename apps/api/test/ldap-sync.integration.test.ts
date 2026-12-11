@@ -20,12 +20,34 @@ type Person = {
   disabled: boolean;
 };
 const directory: { people: Person[] } = { people: [] };
+const mailbox: { to: string[]; subject: string; text: string }[] = [];
+const ldapSettings = { notifyAdmins: false };
+
+vi.mock('../src/modules/settings/smtp.service.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/modules/settings/smtp.service.js')>();
+  return {
+    ...original,
+    sendMail: async (mail: { to: string | string[]; subject: string; text: string }) => {
+      mailbox.push({
+        to: Array.isArray(mail.to) ? mail.to : [mail.to],
+        subject: mail.subject,
+        text: mail.text,
+      });
+      return { sent: true as const, messageId: 'test' };
+    },
+  };
+});
 
 vi.mock('../src/modules/settings/ldap.service.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/modules/settings/ldap.service.js')>();
   return {
     ...original,
-    storedLdapSettings: async () => ({ key: 'ldap', enabled: true, autoCreateUsers: true }),
+    storedLdapSettings: async () => ({
+      key: 'ldap',
+      enabled: true,
+      autoCreateUsers: true,
+      notifyAdmins: ldapSettings.notifyAdmins,
+    }),
     listDirectoryPeople: async () => directory.people,
     saveLdapSyncResult: async () => undefined,
   };
@@ -73,6 +95,8 @@ describe.skipIf(!baseUri)('directory sync with MongoDB', () => {
     await Promise.all(
       Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})),
     );
+    mailbox.length = 0;
+    ldapSettings.notifyAdmins = false;
   });
 
   afterAll(async () => {
@@ -274,5 +298,121 @@ describe.skipIf(!baseUri)('directory sync with MongoDB', () => {
     const held = await syncDirectory({ dryRun: false });
     expect(held).toMatchObject({ ok: true, deactivated: 0, heldBack: 6 });
     expect(await User.countDocuments({ status: 'active' })).toBe(12);
+  });
+
+  it('adds new directory people without counting attendance, tells admins, and stops LOP on disable', async () => {
+    const { ensureSystemRoles } = await import('../src/modules/roles/system-roles.js');
+    const { RoleAssignment } = await import('../src/modules/roles/role.model.js');
+    const { Notification } = await import('../src/modules/notifications/notification.model.js');
+    const { DailyTimecard } = await import('../src/modules/reconciliation/daily-timecard.model.js');
+    const { ensureDailyAttendanceRecords } =
+      await import('../src/modules/reconciliation/daily-attendance.job.js');
+    const { getWorkDate } = await import('@gnomon/shared');
+    const roles = await ensureSystemRoles();
+    const admin = await Employee.create({
+      employeeCode: 'ADM1',
+      firstName: 'Admin',
+      lastName: 'One',
+      email: 'admin1@example.test',
+      timezone: 'Asia/Kolkata',
+      profileSource: 'users_csv',
+      status: 'active',
+    });
+    const adminAccount = await User.create({
+      employeeId: admin._id,
+      email: 'admin1@example.test',
+      passwordHash: 'x',
+      authSource: 'local',
+    });
+    await RoleAssignment.create({
+      userId: adminAccount._id,
+      roleId: roles.get('SYSTEM_ADMIN')!._id,
+      scopeType: 'company',
+    });
+    ldapSettings.notifyAdmins = true;
+    directory.people = [person('fresh', { employeeId: 'DDIH700' })];
+
+    await syncDirectory({ dryRun: false });
+    const fresh = await Employee.findOne({ email: 'fresh@example.test' }).lean();
+    expect(fresh?.attendanceCounting).toMatchObject({ counted: false, from: null });
+    const notices = await Notification.find({ recipientEmployeeId: admin._id }).lean();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      kind: 'user_provisioned',
+      title: '1 new person from Active Directory',
+      href: '/people?attendance=not_counted&status=active',
+    });
+    expect(notices[0]!.message).toContain('fresh Directory');
+    expect(mailbox).toHaveLength(1);
+    expect(mailbox[0]).toMatchObject({
+      to: ['admin1@example.test'],
+      subject: 'Gnomon: 1 new person from Active Directory',
+    });
+    expect(mailbox[0]!.text).toContain('Attendance (LOP) is not counted');
+
+    // Not counted: the daily job gives them no LOP row (the users.csv admin gets one).
+    const now = new Date('2026-12-09T05:00:00Z'); // Wednesday 10:30 IST
+    const today = getWorkDate(now);
+    await Employee.collection.updateMany(
+      {},
+      { $set: { createdAt: new Date('2026-12-01T00:00:00Z') } },
+    );
+    await ensureDailyAttendanceRecords(today, now);
+    expect(await DailyTimecard.exists({ employeeId: fresh!._id })).toBeNull();
+    expect(await DailyTimecard.exists({ employeeId: admin._id, workDate: today })).not.toBeNull();
+
+    // Counted, then disabled in the directory: inactive from today, today's LOP removed.
+    await Employee.updateOne(
+      { _id: fresh!._id },
+      { $set: { attendanceCounting: { counted: true, from: today } } },
+    );
+    await ensureDailyAttendanceRecords(today, now);
+    expect(await DailyTimecard.exists({ employeeId: fresh!._id, workDate: today })).not.toBeNull();
+    directory.people = [person('fresh', { employeeId: 'DDIH700', disabled: true })];
+    await syncDirectory({ dryRun: false });
+    const gone = await Employee.findById(fresh!._id).lean();
+    expect(gone).toMatchObject({ status: 'inactive', deactivatedOn: getWorkDate(new Date()) });
+    expect(
+      await DailyTimecard.exists({
+        employeeId: fresh!._id,
+        workDate: { $gte: gone!.deactivatedOn! },
+      }),
+    ).toBeNull();
+    const disabledNotice = await Notification.findOne({ kind: 'directory_sync' }).lean();
+    expect(disabledNotice?.title).toBe('1 person deactivated (disabled in Active Directory)');
+    expect(mailbox).toHaveLength(2);
+  });
+
+  it('tells admins when the directory cannot be read', async () => {
+    const { ensureSystemRoles } = await import('../src/modules/roles/system-roles.js');
+    const { RoleAssignment } = await import('../src/modules/roles/role.model.js');
+    const { Notification } = await import('../src/modules/notifications/notification.model.js');
+    const roles = await ensureSystemRoles();
+    const admin = await Employee.create({
+      employeeCode: 'ADM2',
+      firstName: 'Admin',
+      lastName: 'Two',
+      email: 'admin2@example.test',
+      timezone: 'Asia/Kolkata',
+      profileSource: 'users_csv',
+      status: 'active',
+    });
+    const account = await User.create({
+      employeeId: admin._id,
+      email: 'admin2@example.test',
+      passwordHash: 'x',
+      authSource: 'local',
+    });
+    await RoleAssignment.create({
+      userId: account._id,
+      roleId: roles.get('SYSTEM_ADMIN')!._id,
+      scopeType: 'company',
+    });
+    directory.people = [];
+    await syncDirectory({ dryRun: false });
+    const notice = await Notification.findOne({ recipientEmployeeId: admin._id }).lean();
+    expect(notice).toMatchObject({ kind: 'directory_sync', title: 'Directory sync failed' });
+    // Email is off in this run.
+    expect(mailbox).toHaveLength(0);
   });
 });

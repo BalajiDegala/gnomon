@@ -16,6 +16,7 @@ import { PageHeader } from '../components/data-view/PageHeader';
 import { HelpGuideView } from '../components/help/HelpGuideView';
 import { helpGuides } from '../content/help';
 import { useAuth } from '../lib/auth';
+import { canManageRoles } from '../lib/security';
 import { useLocationAdministration } from '../lib/policies';
 import { confirmDiscardChanges } from '../lib/unsaved-changes';
 import { useUrlQueryState } from '../lib/url-query-state';
@@ -25,7 +26,10 @@ import { LdapSyncSection } from './LdapSyncSection';
 import { LeaveBalanceImportSection } from './LeaveBalanceImportSection';
 import { LeavePolicyPage } from './LeavePolicyPage';
 import { LocationAdministrationSection } from './LocationAdministrationSection';
+import { OvertimePage } from './OvertimePage';
+import { OvertimeSettingsSection } from './OvertimeSettingsSection';
 import { PolicyAdministrationPage } from './PolicyAdministrationPage';
+import { RolesPermissionsPage } from './RolesPermissionsPage';
 import { SecurityAdministrationSection } from './SecurityAdministrationSection';
 import { ShiftAdministrationSection } from './ShiftAdministrationSection';
 import { SitePreferencesPage } from './SitePreferencesPage';
@@ -67,10 +71,14 @@ export function AdministrationPage() {
   const canImport = permissions.includes('imports:create');
   const canManagePolicy = permissions.includes('policy:manage');
   const canManageBalances = permissions.includes('employee:update');
-  const isSystemAdmin =
-    user?.grants.some(
-      (grant) => grant.roleCode === 'SYSTEM_ADMIN' && grant.scope.type === 'company',
-    ) ?? false;
+  const canManageRolesForAll = canManageRoles(user);
+  const canManageApprovers = permissions.includes('approvers:manage');
+  const canOrganisation = permissions.includes('settings:organisation');
+  const canDirectory = permissions.includes('settings:directory');
+  const canCommunication = permissions.includes('settings:communication');
+  const canSystem = permissions.includes('settings:system');
+  const canReadOvertime = permissions.includes('overtime:read');
+  const canManageOvertime = permissions.includes('overtime:manage');
   const [message, setMessage] = useState('');
 
   const pages = useMemo<AdminPage[]>(
@@ -81,7 +89,7 @@ export function AdministrationPage() {
         label: 'Departments & approvers',
         description:
           'Leave approval route for every department: Approver 1, an optional Approver 2 pool and extra email recipients.',
-        visible: canManagePolicy,
+        visible: canManageApprovers,
         render: () => <SitePreferencesPage part="departments" />,
       },
       {
@@ -97,7 +105,7 @@ export function AdministrationPage() {
         group: 'Organisation',
         label: 'Shifts',
         description: 'Work shifts people choose from when they start their timecard.',
-        visible: canManagePolicy,
+        visible: canOrganisation,
         render: (onSaved) => <ShiftAdministrationSection onSaved={onSaved} />,
       },
       {
@@ -105,15 +113,24 @@ export function AdministrationPage() {
         group: 'People & access',
         label: 'Access & roles',
         description: 'Who can sign in and which roles each person has.',
-        visible: isSystemAdmin,
+        visible: canManageRolesForAll,
         render: () => <SecurityAdministrationSection />,
+      },
+      {
+        id: 'roles',
+        group: 'People & access',
+        label: 'Roles & permissions',
+        description:
+          'What each role can do, custom roles, automatic rules, and who can do what (and why).',
+        visible: canManageRolesForAll,
+        render: () => <RolesPermissionsPage />,
       },
       {
         id: 'directory',
         group: 'People & access',
         label: 'Directory (Active Directory)',
         description: 'Sign-in with Active Directory and the nightly directory sync.',
-        visible: canManagePolicy,
+        visible: canDirectory,
         render: (onSaved) => (
           <Stack spacing={2.5}>
             <LdapSettingsSection onSaved={onSaved} />
@@ -126,7 +143,7 @@ export function AdministrationPage() {
         group: 'People & access',
         label: 'Users CSV import',
         description: 'Add and update people, departments and approvers from users.csv.',
-        visible: canManagePolicy && canImport,
+        visible: canManageApprovers && canImport,
         render: () => <SitePreferencesPage part="users" />,
       },
       {
@@ -141,6 +158,24 @@ export function AdministrationPage() {
             {canManagePolicy && <TimecardDataImportSection onSaved={onSaved} />}
           </Stack>
         ),
+      },
+      {
+        id: 'overtime',
+        group: 'Time & attendance',
+        label: 'Overtime & comp off',
+        description:
+          'Every long day, the comp off it earns and carry-forward, whether or not the person asked. Grant, adjust or reject.',
+        visible: canReadOvertime,
+        render: () => <OvertimePage />,
+      },
+      {
+        id: 'overtime-settings',
+        group: 'Time & attendance',
+        label: 'Overtime settings',
+        description:
+          'Normal day length, comp-off steps, carry-forward, and what admins may do on the Overtime page.',
+        visible: canManageOvertime,
+        render: (onSaved) => <OvertimeSettingsSection onSaved={onSaved} />,
       },
       {
         id: 'leave-policy',
@@ -172,7 +207,7 @@ export function AdministrationPage() {
         group: 'Communication',
         label: 'Email (SMTP)',
         description: 'The mail server Gnomon sends notifications through.',
-        visible: canManagePolicy,
+        visible: canCommunication,
         render: (onSaved) => <SmtpSettingsSection onSaved={onSaved} />,
       },
       {
@@ -180,7 +215,7 @@ export function AdministrationPage() {
         group: 'Communication',
         label: 'Tips',
         description: 'Tips shown to people on their Overview.',
-        visible: canManagePolicy,
+        visible: canCommunication,
         render: (onSaved) => <TipsSettingsSection onSaved={onSaved} />,
       },
       {
@@ -188,7 +223,7 @@ export function AdministrationPage() {
         group: 'System',
         label: 'Settings export / import',
         description: 'Save these settings to a JSON file or load them from one.',
-        visible: canManagePolicy,
+        visible: canSystem,
         render: (onSaved) => <SitePreferencesTransferSection onSaved={onSaved} />,
       },
       {
@@ -200,7 +235,19 @@ export function AdministrationPage() {
         render: () => <HelpGuideView guide={helpGuides.admin} />,
       },
     ],
-    [canImport, canManageBalances, canManagePolicy, isSystemAdmin],
+    [
+      canImport,
+      canManageBalances,
+      canManagePolicy,
+      canManageRolesForAll,
+      canManageApprovers,
+      canOrganisation,
+      canDirectory,
+      canCommunication,
+      canSystem,
+      canReadOvertime,
+      canManageOvertime,
+    ],
   );
   const visiblePages = pages.filter((page) => page.visible);
   const defaultPage = visiblePages[0]?.id ?? 'guide';
@@ -306,7 +353,9 @@ export function AdministrationPage() {
         <Stack spacing={2} sx={{ flex: 1, minWidth: 0 }}>
           {current && (
             <Box>
-              <Typography sx={{ fontSize: 18, fontWeight: 850 }}>{current.label}</Typography>
+              <Typography component="h2" sx={{ fontSize: 18, fontWeight: 850 }}>
+                {current.label}
+              </Typography>
               <Typography sx={{ mt: 0.4, color: 'text.secondary', fontSize: 12.5 }}>
                 {current.description}
               </Typography>

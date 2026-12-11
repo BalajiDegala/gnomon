@@ -52,6 +52,76 @@ export const EmployeeBiometricProfileDtoSchema = z.object({
   importedAt: z.string().datetime(),
 });
 
+/** Where a person's leave approvers come from. */
+export const approverSources = ['department', 'users_csv', 'manual'] as const;
+export const ApproverSourceSchema = z.enum(approverSources);
+export type ApproverSource = z.infer<typeof ApproverSourceSchema>;
+
+export const approverSourceLabels: Record<ApproverSource, string> = {
+  department: 'Dept',
+  users_csv: 'CSV',
+  manual: 'Manual',
+};
+
+/** The approvers that apply to a person right now, and why. */
+export const EffectiveApproversDtoSchema = z.object({
+  source: ApproverSourceSchema,
+  /** "Keep as it is": users.csv imports never change this person's approvers. */
+  locked: z.boolean(),
+  approvalSteps: z.union([z.literal(1), z.literal(2)]),
+  approver1: EmployeeReferenceDtoSchema.nullable(),
+  approver2: z.array(EmployeeReferenceDtoSchema),
+});
+export type EffectiveApproversDto = z.infer<typeof EffectiveApproversDtoSchema>;
+
+export const UpdateApproversRequestSchema = z
+  .object({
+    employeeIds: z
+      .array(z.string().regex(/^[a-f\d]{24}$/i))
+      .min(1)
+      .max(2_000),
+    /**
+     * set: choose approvers by hand (source Manual);
+     * reset: back to the department's approvers;
+     * lock / unlock: "Keep as it is" on or off.
+     */
+    action: z.enum(['set', 'reset', 'lock', 'unlock']),
+    approver1EmployeeId: z
+      .string()
+      .regex(/^[a-f\d]{24}$/i)
+      .nullable()
+      .default(null),
+    /** Empty: use the department's Approver 2 pool (if it has one). */
+    approver2EmployeeIds: z
+      .array(z.string().regex(/^[a-f\d]{24}$/i))
+      .max(20)
+      .default([]),
+    /** With set: also switch on "Keep as it is". */
+    lock: z.boolean().default(false),
+  })
+  .refine((value) => value.action !== 'set' || value.approver1EmployeeId !== null, {
+    message: 'Choose Approver 1',
+    path: ['approver1EmployeeId'],
+  });
+export type UpdateApproversRequest = z.infer<typeof UpdateApproversRequestSchema>;
+
+export const UpdateApproversResultSchema = z.object({
+  updated: z.number().int().nonnegative(),
+  skipped: z.array(z.object({ id: z.string(), name: z.string(), reason: z.string() })),
+});
+export type UpdateApproversResult = z.infer<typeof UpdateApproversResultSchema>;
+
+/**
+ * "Count attendance (LOP)": whether Gnomon creates a daily attendance row (LOP
+ * until evidence arrives) for this person, and from which day. New directory
+ * (AD) people and people added by hand start with it off.
+ */
+export const AttendanceCountingDtoSchema = z.object({
+  counted: z.boolean(),
+  from: z.string().date().nullable(),
+});
+export type AttendanceCountingDto = z.infer<typeof AttendanceCountingDtoSchema>;
+
 export const EmployeeDirectoryItemDtoSchema = z.object({
   id: z.string(),
   employeeCode: z.string(),
@@ -73,6 +143,7 @@ export const EmployeeDirectoryItemDtoSchema = z.object({
   hrProfile: EmployeeHrProfileDtoSchema.nullable(),
   attendanceIdentity: EmployeeAttendanceIdentityDtoSchema.nullable(),
   reportingManager: EmployeeReferenceDtoSchema.nullable(),
+  approvers: EffectiveApproversDtoSchema.optional(),
   employmentType: EmploymentTypeSchema,
   joiningDate: z.string().date().nullable(),
   probationStatus: ProbationStatusSchema,
@@ -84,6 +155,9 @@ export const EmployeeDirectoryItemDtoSchema = z.object({
       name: z.string(),
     })
     .nullable(),
+  attendance: AttendanceCountingDtoSchema,
+  /** YYYY-MM-DD the person was set Inactive; null while active. */
+  deactivatedOn: z.string().date().nullable(),
   updatedAt: z.string().datetime(),
 });
 export type EmployeeDirectoryItemDto = z.infer<typeof EmployeeDirectoryItemDtoSchema>;
@@ -92,6 +166,7 @@ export const EmployeeDirectoryDtoSchema = z.object({
   employees: z.array(EmployeeDirectoryItemDtoSchema),
   canCreate: z.boolean(),
   canUpdate: z.boolean(),
+  canManageApprovers: z.boolean().default(false),
 });
 export type EmployeeDirectoryDto = z.infer<typeof EmployeeDirectoryDtoSchema>;
 
@@ -132,6 +207,8 @@ export const CreateEmployeeRequestSchema = z.object({
     .email()
     .transform((value) => value.toLowerCase()),
   timezone: z.string().trim().min(3).max(80).default('Asia/Kolkata'),
+  /** Off by default: no LOP rows until someone ticks "Count attendance (LOP)". */
+  countsAttendance: z.boolean().default(false),
 });
 export type CreateEmployeeRequest = z.infer<typeof CreateEmployeeRequestSchema>;
 
@@ -155,24 +232,74 @@ export const UpdateEmployeeRequestSchema = z
     joiningDate: z.string().date().nullable().optional(),
     probationStatus: ProbationStatusSchema.optional(),
     probationEndDate: z.string().date().nullable().optional(),
+    /** "Count attendance (LOP)" on or off. */
+    countsAttendance: z.boolean().optional(),
+    /** With countsAttendance on: the first day to count (default today, never in the future). */
+    countsAttendanceFrom: z.string().date().optional(),
+    /** Office location; null removes it. */
+    locationId: z
+      .string()
+      .regex(/^[a-f\d]{24}$/i)
+      .nullable()
+      .optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'At least one employee field is required',
   });
 export type UpdateEmployeeRequest = z.infer<typeof UpdateEmployeeRequestSchema>;
 
-/** Delete or deactivate many people at once; the admin re-enters their password. */
-export const BulkEmployeeActionRequestSchema = z.object({
-  action: z.enum(['delete', 'deactivate']),
-  employeeIds: z
-    .array(z.string().regex(/^[a-f\d]{24}$/i))
-    .min(1)
-    .max(2_000),
-  /** Also add directory (LDAP) people to the sync's ignore list, so they are not re-added. */
-  excludeFromDirectorySync: z.boolean().default(true),
-  /** The signed-in administrator's own password. */
-  password: z.string().min(1).max(512),
-});
+/**
+ * Change many people at once. Delete and deactivate need the administrator's
+ * password again; the other actions do not.
+ */
+export const bulkEmployeeActions = [
+  'activate',
+  'deactivate',
+  'delete',
+  'count_attendance',
+  'stop_attendance',
+  'set_location',
+] as const;
+export const BulkEmployeeActionSchema = z.enum(bulkEmployeeActions);
+export type BulkEmployeeAction = z.infer<typeof BulkEmployeeActionSchema>;
+
+export const bulkEmployeeActionLabels: Record<BulkEmployeeAction, string> = {
+  activate: 'Activate',
+  deactivate: 'Deactivate',
+  delete: 'Delete',
+  count_attendance: 'Start counting attendance (LOP)',
+  stop_attendance: 'Stop counting attendance (LOP)',
+  set_location: 'Set location',
+};
+
+export const BulkEmployeeActionRequestSchema = z
+  .object({
+    action: BulkEmployeeActionSchema,
+    employeeIds: z
+      .array(z.string().regex(/^[a-f\d]{24}$/i))
+      .min(1)
+      .max(2_000),
+    /** Also add directory (LDAP) people to the sync's ignore list, so they are not re-added. */
+    excludeFromDirectorySync: z.boolean().default(true),
+    /** The signed-in administrator's own password (delete and deactivate only). */
+    password: z.string().max(512).default(''),
+    /** count_attendance: first day to count (default today). */
+    countFrom: z.string().date().optional(),
+    /** set_location: the location, or null to clear it. */
+    locationId: z
+      .string()
+      .regex(/^[a-f\d]{24}$/i)
+      .nullable()
+      .optional(),
+  })
+  .superRefine((value, context) => {
+    if ((value.action === 'delete' || value.action === 'deactivate') && !value.password) {
+      context.addIssue({ code: 'custom', path: ['password'], message: 'Enter your password' });
+    }
+    if (value.action === 'set_location' && value.locationId === undefined) {
+      context.addIssue({ code: 'custom', path: ['locationId'], message: 'Choose a location' });
+    }
+  });
 export type BulkEmployeeActionRequest = z.input<typeof BulkEmployeeActionRequestSchema>;
 
 const BulkEmployeeRefSchema = z.object({
@@ -182,7 +309,7 @@ const BulkEmployeeRefSchema = z.object({
 });
 
 export const BulkEmployeeActionResultSchema = z.object({
-  action: z.enum(['delete', 'deactivate']),
+  action: BulkEmployeeActionSchema,
   done: z.array(BulkEmployeeRefSchema),
   /** People left unchanged, with why (e.g. history to keep: set them Inactive instead). */
   failed: z.array(BulkEmployeeRefSchema.extend({ reason: z.string(), canDeactivate: z.boolean() })),
