@@ -188,8 +188,118 @@ export const UserDirectoryImportResponseSchema = z.object({
   archivedDoorProfiles: z.number().int().nonnegative(),
   unresolvedApproverNames: z.array(z.string()),
   errors: z.array(UserDirectoryImportErrorSchema),
+  /** First counted day given to the new people. */
+  countFrom: z.string().optional(),
 });
 export type UserDirectoryImportResponse = z.infer<typeof UserDirectoryImportResponseSchema>;
+
+/* ------------------------------------------------ users.csv validation (dry run) */
+
+/** What an import would do with one users.csv row. */
+export const userDirectoryRowActions = ['new', 'update', 'unchanged'] as const;
+export type UserDirectoryRowAction = (typeof userDirectoryRowActions)[number];
+export const userDirectoryRowActionLabels: Record<UserDirectoryRowAction, string> = {
+  new: 'New',
+  update: 'Changes',
+  unchanged: 'No change',
+};
+
+/** How a row was matched to someone already in Gnomon. */
+export const userDirectoryMatchKinds = [
+  'employee_id',
+  'user_id',
+  'email',
+  'name',
+  'door_id',
+  'similar_name',
+] as const;
+export type UserDirectoryMatchKind = (typeof userDirectoryMatchKinds)[number];
+export const userDirectoryMatchLabels: Record<UserDirectoryMatchKind, string> = {
+  employee_id: 'Emp ID',
+  user_id: 'User ID',
+  email: 'Mail ID',
+  name: 'Same name',
+  door_id: 'Door / biometric ID',
+  similar_name: 'Similar name',
+};
+
+export const UserDirectoryFieldChangeSchema = z.object({
+  field: z.string(),
+  label: z.string(),
+  from: z.string().nullable(),
+  to: z.string().nullable(),
+});
+export type UserDirectoryFieldChange = z.infer<typeof UserDirectoryFieldChangeSchema>;
+
+export const UserDirectoryExistingPersonSchema = z.object({
+  id: z.string(),
+  employeeCode: z.string(),
+  name: z.string(),
+  status: z.enum(['active', 'inactive']),
+  profileSource: z.string(),
+  /** Work date the person was first added to Gnomon. */
+  addedOn: z.string().nullable(),
+  /** Work date of the last users.csv import that touched them. */
+  lastImportedOn: z.string().nullable(),
+  counted: z.boolean(),
+  countedFrom: z.string().nullable(),
+});
+export type UserDirectoryExistingPerson = z.infer<typeof UserDirectoryExistingPersonSchema>;
+
+export const UserDirectoryPreviewRowSchema = z.object({
+  rowNumber: z.number().int().positive(),
+  employeeId: z.string(),
+  userId: z.string(),
+  email: z.string(),
+  fullName: z.string(),
+  designation: z.string(),
+  departmentName: z.string(),
+  leaveApprover1Name: z.string().nullable(),
+  leaveApprover2Name: z.string().nullable(),
+  action: z.enum(userDirectoryRowActions),
+  matchedBy: z.enum(userDirectoryMatchKinds).nullable(),
+  existing: UserDirectoryExistingPersonSchema.nullable(),
+  changes: z.array(UserDirectoryFieldChangeSchema),
+  /** First day attendance (LOP) is counted after the import; null when not counted. */
+  countFrom: z.string().nullable(),
+  /** An inactive person who becomes active again. */
+  reactivates: z.boolean(),
+  /** Door / biometric profile that would be linked to this person. */
+  doorProfileName: z.string().nullable(),
+  warnings: z.array(z.string()),
+});
+export type UserDirectoryPreviewRow = z.infer<typeof UserDirectoryPreviewRowSchema>;
+
+export const UserDirectoryNotInFileSchema = z.object({
+  id: z.string(),
+  employeeCode: z.string(),
+  name: z.string(),
+  departmentName: z.string().nullable(),
+  addedOn: z.string().nullable(),
+  lastImportedOn: z.string().nullable(),
+});
+
+export const UserDirectoryPreviewSchema = z.object({
+  fileName: z.string(),
+  totalRows: z.number().int().nonnegative(),
+  /** First counted day for new people (today unless chosen). */
+  countFrom: z.string(),
+  today: z.string(),
+  summary: z.object({
+    newPeople: z.number().int().nonnegative(),
+    updated: z.number().int().nonnegative(),
+    unchanged: z.number().int().nonnegative(),
+    reactivated: z.number().int().nonnegative(),
+    errors: z.number().int().nonnegative(),
+    notInFile: z.number().int().nonnegative(),
+  }),
+  rows: z.array(UserDirectoryPreviewRowSchema),
+  errors: z.array(UserDirectoryImportErrorSchema),
+  /** users.csv people in Gnomon who are missing from this file (left as they are). */
+  notInFile: z.array(UserDirectoryNotInFileSchema),
+  unresolvedApproverNames: z.array(z.string()),
+});
+export type UserDirectoryPreview = z.infer<typeof UserDirectoryPreviewSchema>;
 
 export const CreateEmployeeRequestSchema = z.object({
   employeeCode: z

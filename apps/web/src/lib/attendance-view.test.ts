@@ -12,6 +12,7 @@ import {
   rowFlags,
   filterRowsExceptStatus as filterRows,
   groupFor,
+  lateEarlyLabel,
   workModeShortLabel,
   filterRowsExceptStatus,
   nextSort,
@@ -226,6 +227,8 @@ describe('attendance review helpers', () => {
       to: '2025-12-31',
     });
     expect(datesBetween('2026-02-27', '2026-03-02')).toHaveLength(4);
+    expect(datesBetween('-01', '-01')).toEqual([]);
+    expect(datesBetween('', '2026-03-02')).toEqual([]);
   });
 
   it('builds the muster with codes, totals and an export', () => {
@@ -271,5 +274,18 @@ describe('attendance review helpers', () => {
       'LOP',
     ]);
     expect(sheet.rows[0]!.at(-1)).toBe(13.5);
+  });
+});
+
+describe('late / early', () => {
+  it('reads late in and early out beyond the grace, on time otherwise, empty with no punches', () => {
+    const start = '2026-12-10T04:00:00.000Z';
+    expect(
+      lateEarlyLabel(row({ id: 'a', attendanceStart: start, lateMinutes: 30, earlyMinutes: 70 })),
+    ).toBe('Late 30m · Early 1h 10m');
+    expect(
+      lateEarlyLabel(row({ id: 'b', attendanceStart: start, lateMinutes: 10, earlyMinutes: 0 })),
+    ).toBe('On time');
+    expect(lateEarlyLabel(row({ id: 'c', attendanceStart: null, attendanceEnd: null }))).toBe('');
   });
 });

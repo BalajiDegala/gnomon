@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catch-up and extra hours</title>
+<meta name="claude:search" content="An illustrated guide to the Catch-up page of an attendance system: how forgotten timecards, absent or short days and long days each reach their own section, and what happens after the employee answers. It has a route-map diagram, a 07:00 to 07:00 workday timeline, approval steps, a status glossary and a comp off calculator where you enter hours worked. Similar to an employee handbook page or a how-it-works explainer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--sea:light-dark(#bfe3ee,#123240);--land:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e8f1f4);
+--brown:light-dark(#a8551b,#e0955c);--mag:light-dark(#d6127e,#ff5fb0);--soft:light-dark(#5a6b74,#9fb3bc);
+--line:light-dark(#d9dccb,#24404d);--card:light-dark(#ffffff,#132a35)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--land);color:var(--ink);font:16.5px/1.6 Overpass,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-weight:800;line-height:1.08;margin:0 0 .4em}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(26px,3.4vw,38px)}
+h3{font-size:19px;line-height:1.25}
+p{margin:0 0 .8em;max-width:68ch}
+.lead{font-size:clamp(17px,1.8vw,20px);max-width:60ch}
+.soft{color:var(--soft)}
+.sea{background:var(--sea)}
+.hero{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
+figure{margin:0}
+figcaption{font-size:14px;color:var(--soft);margin-top:8px;max-width:70ch}
+svg.map{width:100%;height:auto;display:block}
+svg.map text{font-family:Overpass,system-ui,sans-serif}
+nav.scroll{display:flex;gap:8px;padding:12px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--land);white-space:nowrap}
+nav.scroll a{color:var(--ink);text-decoration:none;font-weight:600;font-size:15px;padding:10px 14px;border-radius:999px;border:1px solid var(--line)}
+nav.scroll a:hover,nav.scroll a:focus-visible{border-color:var(--mag);color:var(--mag)}
+.scroll{overflow-x:auto}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:20px;align-items:start}
+.three{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.path{border-top:5px solid var(--ink)}
+.path.good{border-top-color:var(--mag)}
+.path.fix{border-top-color:var(--brown)}
+ol.steps{list-style:none;padding:0;margin:12px 0 0;counter-reset:s}
+ol.steps li{counter-increment:s;position:relative;padding:0 0 14px 42px}
+ol.steps li::before{content:counter(s);position:absolute;left:0;top:-2px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:14px;background:var(--sea);color:var(--ink)}
+ol.steps li:not(:last-child)::after{content:"";position:absolute;left:13px;top:28px;bottom:2px;width:2px;background:var(--line)}
+.btn{display:inline-block;font:600 14px Overpass,system-ui,sans-serif;padding:4px 10px;border-radius:8px;background:var(--ink);color:var(--land);white-space:nowrap}
+.btn.o{background:transparent;color:var(--ink);border:1px solid var(--ink)}
+.chip{display:inline-block;font-weight:700;font-size:13.5px;padding:3px 10px;border-radius:999px;border:1.5px solid currentColor;white-space:nowrap}
+/* timeline */
+.clock{position:relative;height:64px;border-radius:12px;overflow:hidden;display:flex;margin:18px 0 6px}
+.clock div{display:flex;align-items:center;padding:0 10px;font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden}
+.ticks{display:flex;justify-content:space-between;font-size:13px;color:var(--soft)}
+/* table */
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800}
+/* calculator */
+.calc{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:24px;align-items:start}
+label{font-weight:600;display:block;margin:14px 0 6px}
+input[type=range]{width:100%;height:44px;accent-color:var(--mag)}
+input[type=number]{font:16px Overpass,system-ui,sans-serif;width:110px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.check{display:flex;gap:10px;align-items:center;font-weight:600;min-height:44px;margin-top:10px}
+.check input{width:22px;height:22px;accent-color:var(--mag)}
+.presets{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.presets button{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.presets button:hover{border-color:var(--mag)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.bar{display:flex;height:46px;border-radius:10px;overflow:hidden;background:var(--line);margin:8px 0 4px}
+.bar span{display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:#fff;white-space:nowrap;overflow:hidden}
+.big{font-size:clamp(40px,6vw,64px);font-weight:800;line-height:1;color:var(--mag)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:14px;margin-top:14px}
+.figs div{border-top:2px solid var(--line);padding-top:8px}
+.figs b{display:block;font-size:24px;font-weight:800}
+.stepbars{display:grid;gap:8px;margin-top:10px}
+.stepbars .r{display:grid;grid-template-columns:5.5em minmax(0,1fr) 4.5em;gap:10px;align-items:center;font-size:15px}
+.stepbars .t{height:22px;border-radius:6px;background:var(--sea);position:relative}
+.stepbars .t i{position:absolute;inset:0 auto 0 0;background:var(--mag);border-radius:6px}
+.stepbars .on{font-weight:800}
+details{border-top:1px solid var(--line);padding:14px 0}
+details summary{font-weight:800;font-size:18px;cursor:pointer;min-height:32px}
+details p{margin-top:10px}
+footer{font-size:14px;color:var(--soft)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.bar span{transition:width .25s}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band sea">
+<div class="in hero">
+<div>
+<h1>Catch-up and extra hours</h1>
+<p class="lead">Every unusual day lands in one place: <b>Catch-up</b>. A timecard left running, an absent or short day, and a long day each get their own section. The employee answers it there, and an approver decides.</p>
+</div>
+<figure>
+<svg class="map" viewBox="0 0 900 400" role="img" aria-label="Route map: a timecard left running goes to Timecard stopped automatically, an absent or short day goes to Needs your attention, a long day goes to Extra hours; each then goes to an approver. Confirming a left-running day sends it on to Extra hours.">
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--mag)"/></marker>
+</defs>
+<g fill="var(--soft)" font-size="13" font-weight="700">
+<text x="20" y="22">What happened</text><text x="330" y="22">Catch-up section</text><text x="680" y="22">Who decides</text>
+</g>
+<g color="var(--ink)" stroke="currentColor" stroke-width="2" fill="none">
+<path d="M220 82H322" marker-end="url(#ah)"/><path d="M220 202H322" marker-end="url(#ah)"/><path d="M220 322H322" marker-end="url(#ah)"/>
+<path d="M570 82H672" marker-end="url(#ah)"/><path d="M570 202H672" marker-end="url(#ah)"/><path d="M570 322H672" marker-end="url(#ah)"/>
+</g>
+<path d="M340 112C296 150 296 254 336 290" stroke="var(--mag)" stroke-width="3" fill="none" stroke-dasharray="7 6" marker-end="url(#am)"/>
+<text x="296" y="266" text-anchor="end" font-size="14" font-weight="800" fill="var(--mag)">It's correct</text>
+<g font-size="12.5" fill="var(--soft)">
+<text x="230" y="72">asks</text><text x="230" y="192">lists</text><text x="230" y="312">lists</text>
+<text x="580" y="72">new exit time</text><text x="580" y="192">leave or times</text><text x="580" y="312">comp off</text>
+</g>
+<g font-size="15" font-weight="800" fill="var(--ink)">
+<rect x="20" y="52" width="200" height="60" rx="12" fill="var(--land)" stroke="var(--ink)" stroke-width="1.5"/>
+<text x="36" y="78">Timecard left</text><text x="36" y="98">running past 07:00</text>
+<rect x="20" y="172" width="200" height="60" rx="12" fill="var(--land)" stroke="var(--ink)" stroke-width="1.5"/>
+<text x="36" y="198">Absent, missing</text><text x="36" y="218">punch or short day</text>
+<rect x="20" y="292" width="200" height="60" rx="12" fill="var(--land)" stroke="var(--ink)" stroke-width="1.5"/>
+<text x="36" y="318">Long day</text><text x="36" y="338">14 h or more</text>
+<rect x="330" y="52" width="240" height="60" rx="12" fill="var(--ink)"/>
+<text x="346" y="78" fill="var(--land)">Timecard stopped</text><text x="346" y="98" fill="var(--land)">automatically</text>
+<rect x="330" y="172" width="240" height="60" rx="12" fill="var(--ink)"/>
+<text x="346" y="208" fill="var(--land)">Needs your attention</text>
+<rect x="330" y="292" width="240" height="60" rx="12" fill="var(--mag)"/>
+<text x="346" y="328" fill="#fff">Extra hours</text>
+<rect x="680" y="52" width="200" height="60" rx="12" fill="var(--land)" stroke="var(--brown)" stroke-width="2"/>
+<text x="696" y="78">Reporting manager</text><text x="696" y="98" font-weight="600" font-size="13">Regularisation approvals</text>
+<rect x="680" y="172" width="200" height="60" rx="12" fill="var(--land)" stroke="var(--brown)" stroke-width="2"/>
+<text x="696" y="198">Manager or leave</text><text x="696" y="218">approvers</text>
+<rect x="680" y="292" width="200" height="60" rx="12" fill="var(--land)" stroke="var(--brown)" stroke-width="2"/>
+<text x="696" y="318">Approver 1 → 2</text><text x="696" y="338" font-weight="600" font-size="13">Comp off approvals</text>
+</g>
+</svg>
+<figcaption>Three kinds of day, three sections. A left-running day only reaches Extra hours if the employee confirms they kept working.</figcaption>
+</figure>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#workday">The workday</a><a href="#forgot">Forgot to stop</a><a href="#attention">Needs your attention</a><a href="#extra">Extra hours</a><a href="#calculator">Calculator</a><a href="#after">After sending</a><a href="#status">Status words</a><a href="#mistakes">Mistakes</a>
+</nav>
+
+<section class="band" id="workday">
+<div class="in">
+<h2>A workday runs 07:00 to 07:00</h2>
+<p>Every day is counted from 07:00 India time to 07:00 the next morning, so one day can never be more than 24 h. Work after midnight still belongs to the day it started on, until 07:00.</p>
+<div class="clock" aria-hidden="true">
+<div style="width:8.33%;background:var(--sea)">07</div>
+<div style="width:37.5%;background:var(--ink);color:var(--land)">Normal day: 9 h</div>
+<div style="width:20.83%;background:var(--mag);color:#fff">Extra hours</div>
+<div style="width:33.34%;background:var(--sea)">Still the same day until 07:00</div>
+</div>
+<div class="ticks"><span>07:00</span><span>13:00</span><span>19:00</span><span>01:00</span><span>07:00 next day</span></div>
+<p class="soft" style="margin-top:12px">At 07:00 a nightly job closes the day: any timecard still running is stopped and the day is worked out.</p>
+</div>
+</section>
+
+<section class="band sea" id="forgot">
+<div class="in">
+<h2>Forgot to stop: one card, two answers</h2>
+<p>If a timecard is still running at 07:00, it is stopped at 07:00 and a <b>Timecard stopped automatically</b> card appears at the top of Catch-up. Until it is answered, the day appears nowhere else: not in Needs your attention and not in Extra hours.</p>
+<div class="two" style="margin-top:20px">
+<div class="card path good">
+<h3>I really worked through the night</h3>
+<p>Click <span class="btn">It's correct – I kept working</span></p>
+<ol class="steps">
+<li>The day ends at 07:00 as a full long day.</li>
+<li>A timecard starts from 07:00 on the next day and runs until Stop (or joins one already started that day).</li>
+<li>The long day moves to <b>Extra hours</b>, ready to request comp off.</li>
+</ol>
+</div>
+<div class="card path fix">
+<h3>It was a mistake: I left earlier</h3>
+<p>Click <span class="btn o">Change exit time</span></p>
+<ol class="steps">
+<li>Enter the actual exit time and a reason, for example "Forgot to stop the timecard when leaving".</li>
+<li><b>Send for approval</b>: it goes to the reporting manager under Regularisation approvals.</li>
+<li>Approved: the day uses the real exit time. A normal day never shows in Extra hours.</li>
+</ol>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="attention">
+<div class="in">
+<h2>Needs your attention: absent or incomplete days</h2>
+<p>Past working days, from the start of last month up to yesterday, that look absent or incomplete and are not yet covered by leave, a regularisation or a holiday.</p>
+<div class="scroll" style="margin-top:16px">
+<table class="stack">
+<thead><tr><th>The day shows</th><th>Why</th><th>Suggested fix</th></tr></thead>
+<tbody>
+<tr><td><b>Absent</b></td><td>No punch and no timecard at all</td><td>Apply leave (or correct the times)</td></tr>
+<tr><td><b>No biometric entry or exit</b></td><td>A punch is missing at the door</td><td>Regularise with the right times</td></tr>
+<tr><td><b>No access-card entry or exit</b></td><td>A card swipe is missing</td><td>Regularise with the right times</td></tr>
+<tr><td><b>Timecard not started</b></td><td>Worked from home but never clicked Start</td><td>Regularise with the right times</td></tr>
+<tr><td><b>Short hours</b></td><td>Under the 9 h normal day</td><td>Regularise, or switch the row to leave</td></tr>
+</tbody>
+</table>
+</div>
+<p style="margin-top:16px">Tick several days, adjust each row, give each its own reason and submit them together. A day leaves the list as soon as it is covered.</p>
+</div>
+</section>
+
+<section class="band sea" id="extra">
+<div class="in two">
+<div>
+<h2>Extra hours: comp off in steps</h2>
+<p>Hours over the 9 h normal day earn comp off in steps. Only the highest step reached counts. Finished days only: a day still waiting on a question or a regularisation appears once it is answered.</p>
+<p><b>Carry-forward.</b> If someone worked through 07:00 into the next day without stopping, and the day was at least 16 h, the hours left over after the step can carry to the next day. They only fill that day up to 9 h; if the next day is already full, they are dropped.</p>
+</div>
+<div class="card">
+<h3>Extra hours over 9 h → comp off</h3>
+<div class="stepbars" id="stepbars"></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="calculator">
+<div class="in">
+<h2>Try a day</h2>
+<p>Enter the hours worked and see what Extra hours shows. Uses the default settings: 9 h normal day, steps at +5, +7, +12 and +15 h.</p>
+<div class="calc" style="margin-top:12px">
+<div class="card">
+<div class="presets">
+<button type="button" data-p="15,0,9">15 h day</button>
+<button type="button" data-p="24,0,9">24 h day</button>
+<button type="button" data-p="18,1,7">18 h through 07:00, then 7 h</button>
+</div>
+<label for="w">Hours worked: <span id="wv"></span></label>
+<input type="range" id="w" min="0" max="24" step="0.5" value="18">
+<label class="check" for="t"><input type="checkbox" id="t" checked> Worked through 07:00 without stopping</label>
+<label for="n">Hours worked the next day</label>
+<div class="row"><input type="number" id="n" min="0" max="24" step="0.5" value="7"><span class="soft">h</span></div>
+</div>
+<div class="card" aria-live="polite">
+<div class="bar" id="bar"></div>
+<div class="ticks"><span>0 h</span><span>9 h</span><span>24 h</span></div>
+<div style="margin-top:18px" class="soft">Comp off</div>
+<div class="big" id="days"></div>
+<div class="figs">
+<div><span class="soft">Extra hours</span><b id="ex"></b></div>
+<div><span class="soft">Step reached</span><b id="st"></b></div>
+<div><span class="soft">Carry-forward</span><b id="cf"></b></div>
+</div>
+<p id="note" style="margin-top:14px"></p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band sea" id="after">
+<div class="in">
+<h2>After sending: what happens next</h2>
+<div class="two" style="margin-top:12px">
+<div class="card">
+<h3>Comp off request</h3>
+<ol class="steps">
+<li>Employee clicks <b>Request comp off</b> (or <b>Send comp off &amp; carry-forward</b>). The day shows <b>Waiting for approval</b>.</li>
+<li><b>Approver 1</b>, the reporting manager, is notified in the app and decides under <b>Comp off approvals</b>: approve, reject with a comment, or change the amount.</li>
+<li>With two steps, it moves to <b>Approver 2</b> next.</li>
+<li>Approved: the days are added to the <b>Comp off</b> leave balance. They expire after the days set in the leave policy and are booked like any other leave.</li>
+</ol>
+</div>
+<div class="card">
+<h3>Carry-forward</h3>
+<ol class="steps">
+<li>Sent with the comp off, or on its own with <b>Send carry-forward</b>.</li>
+<li>It is a ready-made regularisation for the next day, decided under <b>Regularisation approvals</b>.</li>
+<li>Approved: only the carried hours are added to the next day, up to 9 h.</li>
+</ol>
+<p class="soft" style="margin-top:8px">Once sent, the employee cannot take a request back. An approver rejects it, or an admin changes it.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="status">
+<div class="in">
+<h2>Status words are labels, not choices</h2>
+<p>The coloured chips on each day say where it stands. Only the buttons do something.</p>
+<div class="two" style="margin-top:12px">
+<div class="scroll"><table class="stack">
+<thead><tr><th>Comp off</th><th>Means</th></tr></thead>
+<tbody>
+<tr><td><span class="chip" style="color:var(--brown)">Not requested</span></td><td>Not sent yet. Unsent days add nothing.</td></tr>
+<tr><td><span class="chip">Waiting for approval</span></td><td>Sent; with an approver</td></tr>
+<tr><td><span class="chip" style="color:var(--mag)">Approved</span></td><td>Added to the comp off balance</td></tr>
+<tr><td><span class="chip" style="color:var(--mag)">Granted</span></td><td>Added at once, no approval needed</td></tr>
+<tr><td><span class="chip" style="color:var(--mag)">Granted by admin</span></td><td>An admin added it directly</td></tr>
+<tr><td><span class="chip" style="color:var(--soft)">Rejected</span></td><td>Not added; the approver's comment shows below</td></tr>
+</tbody></table></div>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Carry-forward</th><th>Means</th></tr></thead>
+<tbody>
+<tr><td><b>Waiting for next day</b></td><td>The next day has not finished</td></tr>
+<tr><td><b>Ready to send</b></td><td>The next day was short; can be sent</td></tr>
+<tr><td><b>Sent for approval</b></td><td>With the manager</td></tr>
+<tr><td><b>Used</b></td><td>Approved and added to the next day</td></tr>
+<tr><td><b>Dropped (next day full)</b></td><td>The next day already reached 9 h</td></tr>
+<tr><td><b>Rejected</b></td><td>Not added</td></tr>
+</tbody></table></div>
+</div>
+</div>
+</section>
+
+<section class="band sea" id="mistakes">
+<div class="in">
+<h2>When it was a genuine mistake</h2>
+<details open><summary>Forgot to click Stop</summary><p>Answer the <b>Timecard stopped automatically</b> card with <b>Change exit time</b>. Nothing reaches Extra hours unless someone clicks "It's correct".</p></details>
+<details><summary>Forgot to click Start</summary><p>That means fewer hours, not more. The day shows in <b>Needs your attention</b> as "Timecard not started" or short hours; fix it with a regularisation.</p></details>
+<details><summary>Clicked "It's correct" by mistake</summary><p>Simply never send the comp off: an unsent day adds nothing. Or send a regularisation with the real times; once approved, the hours drop and the day leaves Extra hours by itself, if it was not requested yet.</p></details>
+<details><summary>Already requested, or already approved</summary><p>Still waiting: the approver rejects it with a comment. Already approved: an admin removes the credit from the admin view.</p></details>
+</div>
+</section>
+
+<footer class="band">
+<div class="in"><p>Figures use the default Overtime settings (9 h normal day, steps +5 / +7 / +12 / +15 h, carry-forward from 16 h, approval required). An admin can change them in Overtime settings.</p></div>
+</footer>
+
+<script>
+{
+const steps=[[5,.5],[7,1],[12,1.5],[15,2]];
+const N=9,MIN_CARRY=16;
+const fd=d=>d===0?'None':d===.5?'½ day':(Number.isInteger(d)?d:Math.floor(d)+'½')+(d>1?' days':' day');
+const fh=h=>{const m=Math.round(h*60);const H=Math.floor(m/60),M=m%60;return M?H+' h '+M+' m':H+' h'};
+document.getElementById('stepbars').innerHTML=steps.map(([h,d])=>`<div class="r" data-h="${h}"><span>+${h} h</span><span class="t"><i style="width:${h/15*100}%"></i></span><span>${fd(d)}</span></div>`).join('');
+const $=i=>document.getElementById(i);
+const w=$('w'),t=$('t'),n=$('n');
+function draw(){
+  const worked=+w.value,next=Math.min(24,Math.max(0,+n.value||0));
+  const extra=Math.max(0,worked-N);
+  const hit=steps.filter(s=>s[0]<=extra).at(-1);
+  const stepH=hit?hit[0]:0,days=hit?hit[1]:0,left=extra-stepH;
+  const carry=t.checked&&worked>=MIN_CARRY?left:0;
+  const short=N-next,used=carry>0&&short>0?Math.min(carry,short):0;
+  $('wv').textContent=fh(worked);
+  const seg=(h,c,l)=>h>0?`<span style="width:${h/24*100}%;background:${c}">${h>=3?l:''}</span>`:'';
+  $('bar').innerHTML=seg(Math.min(worked,N),'var(--ink)','Normal')+seg(stepH,'var(--mag)','Step')+seg(left,'var(--brown)','Left over');
+  $('days').textContent=fd(days);
+  $('ex').textContent=fh(extra);
+  $('st').textContent=hit?'+'+stepH+' h':'—';
+  $('cf').textContent=carry?fh(carry):'—';
+  document.querySelectorAll('#stepbars .r').forEach(r=>r.classList.toggle('on',hit&&+r.dataset.h===stepH));
+  let note;
+  if(worked<N+5)note='Under 14 h: nothing earned, so the day does not appear in Extra hours.';
+  else if(!carry&&left>0)note=t.checked?`${fh(left)} left over, but the day was under 16 h, so nothing carries.`:`${fh(left)} left over, but nothing carries without working through 07:00.`;
+  else if(!carry)note='Every extra hour went into the step; nothing left to carry.';
+  else if(used>0)note=`Next day: ${fh(next)} + ${fh(used)} carried = ${fh(next+used)}. Carry-forward shows Ready to send.`;
+  else note=`Next day already has ${fh(next)}, so the ${fh(carry)} carried is dropped.`;
+  $('note').textContent=note;
+}
+[w,t,n].forEach(e=>e.addEventListener('input',draw));
+document.querySelectorAll('.presets button').forEach(b=>b.addEventListener('click',()=>{const[a,c,d]=b.dataset.p.split(',');w.value=a;t.checked=c==='1';n.value=d;draw()}));
+draw();
+window.claude?.hot?.snapshot(()=>({w:w.value,t:t.checked,n:n.value}));
+const boot=d=>{if(d&&d.w!==undefined){w.value=d.w;t.checked=d.t;n.value=d.n;draw()}};
+window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data);
+}
+</script>
+</body>
+</html>

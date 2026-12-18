@@ -197,6 +197,17 @@ export const AttendanceDetailsRowSchema = z.object({
   payableMinutes: z.number().int().nonnegative(),
   anomalies: z.array(z.string()),
   workContext: WorkContextSchema,
+  /**
+   * Where the shift and mode came from: chosen on the website timecard, or
+   * filled in (the default shift the day was calculated with; office from
+   * door punches). Null when the day has none.
+   */
+  workContextSource: z
+    .object({
+      shift: z.enum(['chosen', 'default']).nullable(),
+      mode: z.enum(['chosen', 'punches', 'mixed']).nullable(),
+    })
+    .optional(),
   /** The person's details, for filtering. */
   designation: z.string().nullable().optional(),
   locationName: z.string().nullable().optional(),

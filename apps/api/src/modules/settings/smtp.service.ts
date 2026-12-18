@@ -12,6 +12,7 @@ import { HttpError } from '../../middleware/errors.js';
 import { User } from '../auth/user.model.js';
 import { Employee } from '../employees/employee.model.js';
 import { openSecret, sealSecret } from './secret-box.js';
+import { recordEvent } from '../system-events/system-event.service.js';
 import { SmtpSettings, type SmtpSettingsDocument } from './smtp-settings.model.js';
 
 const logger = pino({ name: 'mailer' });
@@ -218,12 +219,29 @@ export async function sendMail(mail: OutgoingMail): Promise<SendResult> {
       text: mail.text,
       html: mail.html,
     });
+    noteDelivery({ 'delivery.lastSentAt': new Date() });
     return { sent: true, messageId: info.messageId };
   } catch (error) {
     const reason = describeSmtpError(error, settings.host);
     logger.warn({ reason, subject: mail.subject }, 'Email delivery failed');
+    noteDelivery({ 'delivery.lastFailedAt': new Date(), 'delivery.lastFailure': reason });
+    recordEvent({
+      category: 'notification',
+      action: 'email.failed',
+      severity: 'warn',
+      outcome: 'failure',
+      message: `Email not sent ("${mail.subject.slice(0, 120)}"): ${reason}`,
+      metadata: { recipients: [mail.to, mail.cc ?? []].flat().length },
+    });
     return { sent: false, reason };
   }
+}
+
+/** Remembers the last delivery result for Monitoring; never fails the send. */
+function noteDelivery(fields: Record<string, unknown>): void {
+  void SmtpSettings.updateOne({ key: 'smtp' }, { $set: fields }, { timestamps: false })
+    .exec()
+    .catch((error: unknown) => logger.warn({ error }, 'Could not note email delivery'));
 }
 
 /** Sends a test message with the saved settings (even when disabled) and records the result. */

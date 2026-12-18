@@ -103,8 +103,7 @@ export function OvertimeSettingsSection({ onSaved }: { onSaved: (message: string
             <Hourglass size={18} />
           </Box>
           <Box>
-            <Typography sx={{ fontSize: 15, fontWeight: 800 }}>Overtime & comp off</Typography>
-            <Typography sx={{ mt: 0.35, color: 'text.secondary', fontSize: 11.5, maxWidth: 720 }}>
+            <Typography sx={{ mt: 0.5, color: 'text.secondary', fontSize: 11.5, maxWidth: 720 }}>
               A workday runs from 07:00 to 07:00. Hours beyond the normal day earn comp off in
               steps. When someone works through 07:00 without stopping, what is left after the last
               step carries to the next day only: it fills a short day and is dropped if that day

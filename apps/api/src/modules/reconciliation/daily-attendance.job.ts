@@ -3,12 +3,15 @@ import type { Logger } from 'pino';
 
 import { countedRosterFilter } from '../employees/attendance-counting.service.js';
 import { Employee } from '../employees/employee.model.js';
+import { JobRun } from '../jobs/job-run.model.js';
 import { DailyTimecard } from './daily-timecard.model.js';
 import { isWorkingDay, reconcileDailyTimecard } from './reconciliation.service.js';
 import { recordEvent } from '../system-events/system-event.service.js';
 import { autoStopStaleSessions } from '../timecard/auto-stop.service.js';
 
 const RUN_INTERVAL_MS = 15 * 60_000;
+/** JobRun name of the 15-minute attendance run (its latest run only). */
+export const ATTENDANCE_JOB = 'attendance-15min';
 const CONCURRENCY = 10;
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -96,11 +99,15 @@ export function startDailyAttendanceScheduler(logger: Logger): () => void {
   const run = async () => {
     if (running) return;
     running = true;
+    const started = new Date();
+    let failed = false;
+    const summary: Record<string, unknown> = {};
     try {
-      const now = new Date();
+      const now = started;
       // Timecards left running past 07:00 are stopped first, so their day is
       // reconciled as waiting for confirmation before rows are generated.
       const autoStopped = await autoStopStaleSessions(now);
+      summary.autoStopped = autoStopped.stopped;
       if (autoStopped.stopped > 0) {
         logger.info(autoStopped, 'Stopped timecards left running past 07:00');
       }
@@ -109,6 +116,9 @@ export function startDailyAttendanceScheduler(logger: Logger): () => void {
       ];
       for (const workDate of workDates) {
         const result = await ensureDailyAttendanceRecords(workDate, now);
+        summary.rowsCreated = Number(summary.rowsCreated ?? 0) + result.created;
+        summary.rowsFailed = Number(summary.rowsFailed ?? 0) + result.failed;
+        if (result.failed) failed = true;
         if (result.created || result.failed) {
           logger.info({ workDate, ...result }, 'Default LOP attendance rows created');
           recordEvent({
@@ -122,6 +132,8 @@ export function startDailyAttendanceScheduler(logger: Logger): () => void {
         }
       }
     } catch (error) {
+      failed = true;
+      summary.error = error instanceof Error ? error.message : String(error);
       logger.error({ error }, 'Default LOP attendance generation failed');
       recordEvent({
         category: 'job',
@@ -136,6 +148,14 @@ export function startDailyAttendanceScheduler(logger: Logger): () => void {
       });
     } finally {
       running = false;
+      // Last run, for Monitoring (one record, replaced each run).
+      await JobRun.updateOne(
+        { job: ATTENDANCE_JOB, runKey: 'latest' },
+        { $set: { startedAt: started, finishedAt: new Date(), ok: !failed, summary } },
+        { upsert: true },
+      )
+        .exec()
+        .catch((error: unknown) => logger.warn({ error }, 'Could not note the attendance run'));
     }
   };
   void run();

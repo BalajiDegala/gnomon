@@ -18,6 +18,12 @@ export interface SmtpSettingsDocument {
   replyTo: string | null;
   updatedByUserId: Types.ObjectId | null;
   lastTest: { at: Date; ok: boolean; message: string; recipient: string } | null;
+  /** Real (not test) emails: when one last went out, and the last failure. */
+  delivery?: {
+    lastSentAt: Date | null;
+    lastFailedAt: Date | null;
+    lastFailure: string | null;
+  } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -47,6 +53,11 @@ const smtpSettingsSchema = new Schema<SmtpSettingsDocument>(
         { _id: false },
       ),
       default: null,
+    },
+    delivery: {
+      lastSentAt: { type: Date, default: null },
+      lastFailedAt: { type: Date, default: null },
+      lastFailure: { type: String, default: null, maxlength: 300 },
     },
   },
   { timestamps: true },

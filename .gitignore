@@ -6,6 +6,7 @@ kubee/
 data/
 .env
 .env.*
+sonarqube/
 !.env.example
 *.log
 *.tsbuildinfo

@@ -145,6 +145,14 @@ const entries: CatalogEntry[] = [
   // Imports
   {
     method: 'POST',
+    pattern: '/imports/users/csv/preview',
+    category: 'import',
+    action: 'import.users_preview',
+    message: 'Validated a user directory file',
+    quietOnSuccess: true,
+  },
+  {
+    method: 'POST',
     pattern: '/imports/users/csv',
     category: 'import',
     action: 'import.users',
@@ -282,6 +290,14 @@ const entries: CatalogEntry[] = [
     category: 'administration',
     action: 'overtime.settings_saved',
     message: 'Saved overtime & comp off settings',
+  },
+  {
+    method: 'PUT',
+    pattern: '/attendance-sources',
+    category: 'administration',
+    action: 'attendance_sources.saved',
+    message: 'Saved the attendance sources (biometric / access card)',
+    capture: ['biometric', 'accessCard'],
   },
   {
     method: 'POST',

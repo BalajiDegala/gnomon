@@ -1,4 +1,10 @@
-import type { LeaveRequestDto, RegularisationRequestDto } from '@gnomon/shared';
+import {
+  formatCompOffDays,
+  formatMinutesAsHours,
+  type LeaveRequestDto,
+  type OvertimeDayDto,
+  type RegularisationRequestDto,
+} from '@gnomon/shared';
 import {
   Alert,
   Box,
@@ -38,6 +44,7 @@ import { MultiSelectFilter } from '../components/data-view/MultiSelectFilter';
 import { PageHeader } from '../components/data-view/PageHeader';
 import { PageTabs } from '../components/data-view/PageTabs';
 import {
+  approvalColumnApplies,
   approvalColumnIds,
   approvalColumnLabels,
   approvalFacet,
@@ -45,9 +52,14 @@ import {
   approvalGroupLabels,
   approvalGroupOptions,
   buildApprovalExport,
+  compOffCarry,
+  compOffRow,
+  compOffStage,
+  dayKindLabel,
   decisionLabel,
+  defaultApprovalColumns,
   defaultApprovalSort,
-  defaultVisibleApprovalColumns,
+  departmentLabel,
   filterApprovals,
   leaveRow,
   nextApprovalSort,
@@ -58,6 +70,7 @@ import {
   serializeApprovalSort,
   type ApprovalColumnId,
   type ApprovalGroupBy,
+  type ApprovalKind,
   type ApprovalRow,
   type ApprovalSortRule,
 } from '../lib/approval-view';
@@ -65,6 +78,7 @@ import { useAuth } from '../lib/auth';
 import { useStoredColumnOrder } from '../lib/column-order';
 import { downloadCsv } from '../lib/csv';
 import { useLeaveApprovals } from '../lib/leaves';
+import { useCompOffApprovals } from '../lib/overtime';
 import { useRegularisationApprovals } from '../lib/regularisations';
 import { formatIndiaTime } from '../lib/timecard';
 import { formatMinutes } from '../lib/timesheets';
@@ -77,11 +91,11 @@ import {
 import { LeaveAttachments } from '../components/LeaveAttachments';
 import { LeavePolicyFlags, leaveTypeLabels } from './LeavePage';
 
-type ApprovalTab = 'regularisations' | 'leave';
 type ApprovalView = 'pending' | 'decided';
 type SelectedApproval =
   | { kind: 'regularisations'; item: RegularisationRequestDto }
-  | { kind: 'leave'; item: LeaveRequestDto };
+  | { kind: 'leave'; item: LeaveRequestDto }
+  | { kind: 'comp-off'; item: OvertimeDayDto };
 
 const approvalViews = ['pending', 'decided'] as const;
 const LIST_SEPARATOR = '|';
@@ -154,11 +168,21 @@ const DENSITY_STORAGE_KEY = 'gnomon:approvals:density';
 const VISIBLE_COLUMNS_STORAGE_KEY = 'gnomon:approvals:visible-columns';
 const COLUMN_ORDER_STORAGE_KEY = 'gnomon:approvals:column-order';
 
-export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
+const kindText: Record<ApprovalKind, { title: string; noun: string }> = {
+  regularisations: { title: 'Regularisation approvals', noun: 'regularisation' },
+  leave: { title: 'Leave approvals', noun: 'leave' },
+  'comp-off': { title: 'Comp off approvals', noun: 'comp off' },
+};
+
+export function ApprovalQueuePage({ kind }: { kind: ApprovalKind }) {
   const { user } = useAuth();
   const regularisations = useRegularisationApprovals();
   const leave = useLeaveApprovals();
-  const canApprove = kind === 'regularisations' ? regularisations.canApprove : leave.canApprove;
+  const compOff = useCompOffApprovals(kind === 'comp-off');
+  const queue = { regularisations, leave, 'comp-off': compOff }[kind];
+  const canApprove = queue.canApprove;
+  // Comp off has its own columns, so its choices are kept apart from the other two.
+  const storageSuffix = kind === 'comp-off' ? ':comp-off' : '';
   const [view, setView] = useUrlQueryState<ApprovalView>('view', 'pending', parseApprovalView);
   const [search, setSearch] = useUrlQueryState('q', '', parseShortSearch);
   const [stageFilter, setStageFilter] = useUrlQueryState(
@@ -179,6 +203,12 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
     parseList,
     serializeList,
   );
+  const [departmentFilter, setDepartmentFilter] = useUrlQueryState(
+    'department',
+    emptyList,
+    parseList,
+    serializeList,
+  );
   const [dateFrom, setDateFrom] = useUrlQueryState('from', '', parseOptionalDate);
   const [dateTo, setDateTo] = useUrlQueryState('to', '', parseOptionalDate);
   const [groupBy, setGroupBy] = useUrlQueryState<ApprovalGroupBy>('group', 'none', parseGroupBy);
@@ -190,11 +220,16 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
     serializeSort,
   );
   const [visibleColumns, setVisibleColumns] = useState<ApprovalColumnId[]>(() =>
-    readStored(VISIBLE_COLUMNS_STORAGE_KEY, parseVisibleApprovalColumns, [
-      ...defaultVisibleApprovalColumns,
-    ]),
+    readStored(
+      VISIBLE_COLUMNS_STORAGE_KEY + storageSuffix,
+      parseVisibleApprovalColumns,
+      defaultApprovalColumns(kind),
+    ),
   );
-  const columnOrder = useStoredColumnOrder(COLUMN_ORDER_STORAGE_KEY, approvalColumnIds);
+  const columnOrder = useStoredColumnOrder(
+    COLUMN_ORDER_STORAGE_KEY + storageSuffix,
+    approvalColumnIds,
+  );
   const [density, setDensity] = useState<'comfortable' | 'compact'>(() =>
     readStored(
       DENSITY_STORAGE_KEY,
@@ -208,30 +243,28 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
   const [selected, setSelected] = useState<SelectedApproval | null>(null);
   const [decisionComment, setDecisionComment] = useState('');
 
-  useEffect(() => writeStored(VISIBLE_COLUMNS_STORAGE_KEY, visibleColumns), [visibleColumns]);
+  useEffect(
+    () => writeStored(VISIBLE_COLUMNS_STORAGE_KEY + storageSuffix, visibleColumns),
+    [storageSuffix, visibleColumns],
+  );
   useEffect(() => writeStored(DENSITY_STORAGE_KEY, density), [density]);
 
   const columnLabels = approvalColumnLabels(kind);
   const groupLabels = approvalGroupLabels(kind);
-  const sourceRequests =
-    kind === 'regularisations'
-      ? view === 'pending'
-        ? regularisations.requests
-        : regularisations.history
-      : view === 'pending'
-        ? leave.requests
-        : leave.history;
-  const allRows = useMemo<ApprovalRow[]>(
-    () =>
-      kind === 'regularisations'
-        ? (sourceRequests as RegularisationRequestDto[]).map((request) =>
-            regularisationRow(request, user?.employeeId, formatIndiaTime),
-          )
-        : (sourceRequests as LeaveRequestDto[]).map((request) =>
-            leaveRow(request, user?.employeeId, (type) => leaveTypeLabels[type]),
-          ),
-    [kind, sourceRequests, user?.employeeId],
-  );
+  const sourceRequests = view === 'pending' ? queue.requests : queue.history;
+  const allRows = useMemo<ApprovalRow[]>(() => {
+    if (kind === 'comp-off') {
+      return (sourceRequests as OvertimeDayDto[]).map((day) => compOffRow(day, user?.employeeId));
+    }
+    if (kind === 'leave') {
+      return (sourceRequests as LeaveRequestDto[]).map((request) =>
+        leaveRow(request, user?.employeeId, (type) => leaveTypeLabels[type]),
+      );
+    }
+    return (sourceRequests as RegularisationRequestDto[]).map((request) =>
+      regularisationRow(request, user?.employeeId, formatIndiaTime),
+    );
+  }, [kind, sourceRequests, user?.employeeId]);
   const viewRows = useMemo(
     () =>
       orderApprovals(
@@ -240,6 +273,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
           stages: stageFilter,
           categories: categoryFilter,
           decisions: view === 'decided' ? decisionFilter : [],
+          departments: kind === 'comp-off' ? departmentFilter : [],
           dateFrom,
           dateTo,
         }),
@@ -252,7 +286,9 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
       dateFrom,
       dateTo,
       decisionFilter,
+      departmentFilter,
       groupBy,
+      kind,
       search,
       sortRules,
       stageFilter,
@@ -269,37 +305,35 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
   const stageOptions = useMemo(() => approvalFacet(allRows, (row) => row.stage), [allRows]);
   const categoryOptions = useMemo(() => approvalFacet(allRows, (row) => row.category), [allRows]);
   const decisionOptions = useMemo(() => approvalFacet(allRows, decisionLabel), [allRows]);
+  const departmentOptions = useMemo(() => approvalFacet(allRows, departmentLabel), [allRows]);
 
   useEffect(
     () => setPage(0),
-    [categoryFilter, dateFrom, dateTo, decisionFilter, groupBy, search, stageFilter, kind, view],
+    [
+      categoryFilter,
+      dateFrom,
+      dateTo,
+      decisionFilter,
+      departmentFilter,
+      groupBy,
+      search,
+      stageFilter,
+      kind,
+      view,
+    ],
   );
   useEffect(() => setCollapsedGroups(new Set()), [groupBy]);
 
-  const activeError =
-    view === 'decided'
-      ? kind === 'regularisations'
-        ? regularisations.historyError
-        : leave.historyError
-      : kind === 'regularisations'
-        ? regularisations.error
-        : leave.error;
-  const isLoading =
-    kind === 'regularisations'
-      ? view === 'pending'
-        ? regularisations.isLoading
-        : regularisations.isHistoryLoading
-      : view === 'pending'
-        ? leave.isLoading
-        : leave.isHistoryLoading;
-  const pendingCount =
-    kind === 'regularisations' ? regularisations.requests.length : leave.requests.length;
+  const activeError = view === 'decided' ? queue.historyError : queue.error;
+  const isLoading = view === 'pending' ? queue.isLoading : queue.isHistoryLoading;
+  const pendingCount = queue.requests.length;
 
   const hasFilters =
     Boolean(search) ||
     stageFilter.length > 0 ||
     categoryFilter.length > 0 ||
     decisionFilter.length > 0 ||
+    departmentFilter.length > 0 ||
     Boolean(dateFrom) ||
     Boolean(dateTo) ||
     groupBy !== 'none';
@@ -308,6 +342,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
     setStageFilter([]);
     setCategoryFilter([]);
     setDecisionFilter([]);
+    setDepartmentFilter([]);
     setDateFrom('');
     setDateTo('');
     setGroupBy('none');
@@ -316,11 +351,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
   const selectRow = (row: ApprovalRow) => {
     const item = sourceRequests.find((request) => request.id === row.id);
     if (!item) return;
-    setSelected(
-      kind === 'regularisations'
-        ? { kind, item: item as RegularisationRequestDto }
-        : { kind: 'leave', item: item as LeaveRequestDto },
-    );
+    setSelected({ kind, item } as SelectedApproval);
     setDecisionComment('');
   };
 
@@ -328,9 +359,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
     if (!selected) return;
     try {
       const input = { decision, comment: decisionComment.trim() };
-      if (selected.kind === 'regularisations') {
-        await regularisations.decide(selected.item.id, input);
-      } else await leave.decide(selected.item.id, input);
+      await queue.decide(selected.item.id, input);
       setSelected(null);
       setDecisionComment('');
     } catch {
@@ -359,6 +388,13 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
       sticky: true,
       render: (row) => <EmployeeCell name={row.employeeName} code={row.employeeCode} />,
     },
+    department: {
+      id: 'department',
+      label: columnLabels.department,
+      sortKey: 'department',
+      minWidth: 130,
+      render: (row) => <CellText>{row.department}</CellText>,
+    },
     date: {
       id: 'date',
       label: columnLabels.date,
@@ -377,7 +413,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
       id: 'detail',
       label: columnLabels.detail,
       sortKey: 'detail',
-      minWidth: kind === 'leave' ? 120 : 170,
+      minWidth: kind === 'leave' ? 120 : kind === 'comp-off' ? 140 : 170,
       render: (row) => <CellText>{row.detail}</CellText>,
     },
     amount: {
@@ -387,6 +423,13 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
       width: 110,
       align: 'right',
       render: (row) => <CellText>{row.amountLabel}</CellText>,
+    },
+    carry: {
+      id: 'carry',
+      label: columnLabels.carry,
+      sortKey: 'carry',
+      minWidth: 170,
+      render: (row) => <CellText>{row.carry}</CellText>,
     },
     reason: {
       id: 'reason',
@@ -427,7 +470,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
           <Chip
             size="small"
             variant="outlined"
-            color={row.myDecision === 'approved' ? 'success' : 'error'}
+            color={row.myDecision === 'rejected' ? 'error' : 'success'}
             label={decisionLabel(row)}
           />
         ) : (
@@ -444,9 +487,11 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
   };
   // "Your decision" columns only make sense once you have decided.
   const hiddenInView = (id: ApprovalColumnId) =>
-    view === 'pending' && (id === 'decision' || id === 'decidedAt');
+    !approvalColumnApplies(kind, id) ||
+    (view === 'pending' && (id === 'decision' || id === 'decidedAt'));
   const groupedColumn: Partial<Record<ApprovalGroupBy, ApprovalColumnId>> = {
     employee: 'employee',
+    department: 'department',
     stage: 'stage',
     category: 'category',
     decision: 'decision',
@@ -488,7 +533,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
     <Stack spacing={2.5} sx={{ width: '100%', maxWidth: 1800, mx: 'auto' }}>
       <PageHeader
         eyebrow="APPROVALS"
-        title={kind === 'leave' ? 'Leave approvals' : 'Regularisation approvals'}
+        title={kindText[kind].title}
         meta={`${pendingCount} ${pendingCount === 1 ? 'request' : 'requests'} awaiting your decision`}
         action={
           canApprove ? (
@@ -508,9 +553,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
 
       {activeError && !selected && <Alert severity="error">{activeError.message}</Alert>}
       {!canApprove && (
-        <Alert severity="info">
-          Your account cannot approve {kind === 'leave' ? 'leave' : 'regularisation'} requests.
-        </Alert>
+        <Alert severity="info">Your account cannot approve {kindText[kind].noun} requests.</Alert>
       )}
 
       {canApprove && (
@@ -522,24 +565,19 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
                 {
                   value: 'pending',
                   label: 'Waiting for me',
-                  count:
-                    kind === 'regularisations'
-                      ? regularisations.requests.length
-                      : leave.requests.length,
+                  count: queue.requests.length,
                 },
                 {
                   value: 'decided',
                   label: 'Decided by me',
-                  count:
-                    kind === 'regularisations'
-                      ? regularisations.history.length
-                      : leave.history.length,
+                  count: queue.history.length,
                 },
               ]}
               onChange={(value) => {
                 setView(value);
                 setStageFilter([]);
                 setDecisionFilter([]);
+                setDepartmentFilter([]);
                 setSortRules(defaultApprovalSort(value));
                 setSelected(null);
               }}
@@ -594,6 +632,16 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
               slotProps={{ inputLabel: { shrink: true } }}
               sx={{ width: 155, ...fieldSx }}
             />
+            {kind === 'comp-off' && (
+              <MultiSelectFilter
+                label="Department"
+                values={departmentFilter}
+                options={departmentOptions}
+                onChange={setDepartmentFilter}
+                width={170}
+                sx={fieldSx}
+              />
+            )}
             <MultiSelectFilter
               label={columnLabels.category}
               values={categoryFilter}
@@ -629,7 +677,11 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
               sx={{ width: 160, ...fieldSx }}
             >
               {approvalGroupOptions
-                .filter((option) => view === 'decided' || option !== 'decision')
+                .filter(
+                  (option) =>
+                    (view === 'decided' || option !== 'decision') &&
+                    (kind === 'comp-off' || option !== 'department'),
+                )
                 .map((option) => (
                   <MenuItem key={option} value={option}>
                     {groupLabels[option]}
@@ -672,7 +724,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
                 setVisibleColumns([...next, ...visibleColumns.filter((id) => hiddenInView(id))])
               }
               onReset={() => {
-                setVisibleColumns([...defaultVisibleApprovalColumns]);
+                setVisibleColumns(defaultApprovalColumns(kind));
                 columnOrder.reset();
               }}
             />
@@ -730,9 +782,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
             </Box>
           ) : (
             <DataGrid
-              ariaLabel={
-                kind === 'regularisations' ? 'Regularisation approvals' : 'Leave approvals'
-              }
+              ariaLabel={kindText[kind].title}
               rows={viewRows}
               columns={gridColumns}
               getRowId={(row) => row.id}
@@ -776,7 +826,7 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
       <ApprovalReviewDrawer
         selected={selected}
         comment={decisionComment}
-        isUpdating={regularisations.isUpdating || leave.isUpdating}
+        isUpdating={queue.isUpdating}
         error={selected ? activeError?.message : undefined}
         onCommentChange={setDecisionComment}
         onClose={() => {
@@ -786,7 +836,10 @@ export function ApprovalQueuePage({ kind }: { kind: ApprovalTab }) {
         onApprove={() => void decide('approved')}
         onReject={() => void decide('rejected')}
         readOnly={
-          view === 'decided' || (selected !== null && !selected.item.status.startsWith('pending_'))
+          view === 'decided' ||
+          (selected !== null &&
+            selected.item.status !== 'applied' &&
+            !selected.item.status.startsWith('pending_'))
         }
       />
     </Stack>
@@ -840,9 +893,11 @@ function ApprovalReviewDrawer({
   onReject: () => void;
 }) {
   const title = selected
-    ? selected.kind === 'regularisations'
-      ? 'Regularisation approval'
-      : 'Leave approval'
+    ? {
+        regularisations: 'Regularisation approval',
+        leave: 'Leave approval',
+        'comp-off': 'Comp off approval',
+      }[selected.kind]
     : 'Approval review';
   const employee = selected?.item.employeeDisplayName;
 
@@ -920,6 +975,7 @@ function ApprovalReviewDrawer({
 }
 
 function ApprovalDetails({ selected }: { selected: SelectedApproval }) {
+  if (selected.kind === 'comp-off') return <CompOffDetails day={selected.item} />;
   if (selected.kind === 'regularisations') {
     const request = selected.item;
     return (
@@ -995,6 +1051,55 @@ function ApprovalDetails({ selected }: { selected: SelectedApproval }) {
           {request.decisions.map((decision) => (
             <Typography key={`${decision.step}-${decision.decidedAt}`} sx={{ fontSize: 11.5 }}>
               Step {decision.step} {decision.decision} by {decision.actorDisplayName}
+              {decision.comment ? ` · ${decision.comment}` : ''}
+            </Typography>
+          ))}
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
+function CompOffDetails({ day }: { day: OvertimeDayDto }) {
+  const carry = compOffCarry(day);
+  return (
+    <Stack spacing={2}>
+      <DetailGrid
+        values={[
+          ['Employee code', day.employeeCode],
+          ['Department', day.departmentName ?? 'None'],
+          ['Work date', day.workDate],
+          ['Day type', dayKindLabel(day)],
+          ['Hours worked', formatMinutesAsHours(day.workedMinutes)],
+          ['Over the normal day', formatMinutesAsHours(day.extraMinutes)],
+          [
+            day.grantedDays === null ? 'Comp off requested' : 'Comp off given',
+            formatCompOffDays(day.grantedDays ?? day.requestedDays ?? day.earnedDays),
+          ],
+          ['Worked through 07:00', day.continuous ? 'Yes' : 'No'],
+          ['Stage', compOffStage(day)],
+          ['Approver 1', day.approver1Name ?? 'None'],
+          ['Approver 2 pool', day.approver2Names.join(', ') || 'Not required'],
+        ]}
+      />
+      {carry && (
+        <Box>
+          <Detail label="Carry-forward" value={`${carry}, to ${day.carryDate}`} />
+          <Typography sx={{ mt: 0.5, color: 'text.secondary', fontSize: 11.5 }}>
+            Carry-forward is decided separately, on Regularisation approvals.
+          </Typography>
+        </Box>
+      )}
+      <Detail label="Reason" value={day.reason || '—'} />
+      {day.decisions.length > 0 && (
+        <Box>
+          <Typography sx={{ mb: 0.75, color: 'text.secondary', fontSize: 11.5 }}>
+            Decisions
+          </Typography>
+          {day.decisions.map((decision) => (
+            <Typography key={`${decision.step}-${decision.decidedAt}`} sx={{ fontSize: 11.5 }}>
+              {decision.step > 0 ? `Step ${decision.step} ` : ''}
+              {decision.decision} by {decision.actorDisplayName}
               {decision.comment ? ` · ${decision.comment}` : ''}
             </Typography>
           ))}

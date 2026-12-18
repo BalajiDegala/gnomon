@@ -33,6 +33,7 @@ const codeText: Record<Exclude<MusterCode, ''>, string> = {
 
 const NAME_WIDTH = 220;
 const CELL_WIDTH = 34;
+const TOTAL_WIDTH = 54;
 const totalColumns = [
   { key: 'present', label: 'P', title: 'Present days (half days count ½)' },
   { key: 'lop', label: 'LOP', title: 'LOP days' },
@@ -73,15 +74,8 @@ export const MusterGrid = memo(function MusterGrid({
     [lines, safePage, rowsPerPage],
   );
 
-  const gridTemplate = `${NAME_WIDTH}px repeat(${dates.length}, ${CELL_WIDTH}px) repeat(${totalColumns.length}, 54px)`;
-  const headCell = {
-    position: 'sticky' as const,
-    top: 0,
-    zIndex: 2,
-    bgcolor: 'var(--g-base)',
-    borderBottom: '1px solid',
-    borderColor: 'divider',
-  };
+  // Each line is its own fixed-width row (one huge CSS grid is slow to lay out).
+  const headCell = { flex: 'none', borderBottom: '1px solid', borderColor: 'divider' };
 
   return (
     <Box
@@ -106,184 +100,86 @@ export const MusterGrid = memo(function MusterGrid({
           ...(fill ? { flex: 1 } : {}),
         }}
       >
-        <Box sx={{ display: 'grid', gridTemplateColumns: gridTemplate, minWidth: 'max-content' }}>
+        <Box sx={{ width: 'max-content', minWidth: '100%', ...lineStyles }}>
           {/* Header */}
           <Box
-            role="columnheader"
-            sx={{ ...headCell, left: 0, zIndex: 3, px: 1.5, py: 1, fontSize: 12, fontWeight: 800 }}
+            role="row"
+            sx={{
+              display: 'flex',
+              position: 'sticky',
+              top: 0,
+              zIndex: 2,
+              bgcolor: 'var(--g-base)',
+            }}
           >
-            Employee ({lines.length.toLocaleString('en-IN')})
-          </Box>
-          {dates.map((date) => {
-            const { day, weekday } = dayHeader(date);
-            return (
-              <Box
-                key={date}
-                role="columnheader"
-                aria-label={date}
-                sx={{
-                  ...headCell,
-                  textAlign: 'center',
-                  py: 0.5,
-                  color: isWeekend(date) ? 'text.disabled' : 'text.primary',
-                  outline: date === today ? '2px solid var(--g-accent)' : undefined,
-                  outlineOffset: -2,
-                }}
-              >
-                <Typography sx={{ fontSize: 12, fontWeight: 800, lineHeight: 1.2 }}>
-                  {day}
-                </Typography>
-                <Typography sx={{ fontSize: 10, color: 'text.secondary', lineHeight: 1.2 }}>
-                  {weekday}
-                </Typography>
-              </Box>
-            );
-          })}
-          {totalColumns.map((column) => (
-            <Tooltip key={column.key} title={column.title}>
-              <Box
-                role="columnheader"
-                sx={{
-                  ...headCell,
-                  textAlign: 'right',
-                  px: 1,
-                  py: 1,
-                  fontSize: 11.5,
-                  fontWeight: 800,
-                  borderLeft: column.key === 'present' ? '1px solid' : undefined,
-                  borderLeftColor: 'divider',
-                }}
-              >
-                {column.label}
-              </Box>
-            </Tooltip>
-          ))}
-
-          {/* Lines */}
-          {visible.map((line) => (
-            <Box key={line.person.id} role="row" sx={{ display: 'contents' }}>
-              <Box
-                role="rowheader"
-                sx={{
-                  position: 'sticky',
-                  left: 0,
-                  zIndex: 1,
-                  bgcolor: 'var(--g-base)',
-                  px: 1.5,
-                  py: 0.5,
-                  borderBottom: '1px solid',
-                  borderColor: 'divider',
-                  minWidth: 0,
-                }}
-              >
-                <Typography noWrap sx={{ fontSize: 12.5, fontWeight: 700 }}>
-                  {line.person.displayName}
-                </Typography>
-                <Typography noWrap sx={{ fontSize: 11, color: 'text.secondary' }}>
-                  {line.person.employeeCode}
-                  {line.person.departmentName ? ` · ${line.person.departmentName}` : ''}
-                </Typography>
-              </Box>
-              {line.cells.map((cell) => {
-                const tone = cell.code ? codeTones[cell.code] : null;
-                const label = cell.code
-                  ? `${musterCodeLabels[cell.code]}${cell.row?.override ? ' (corrected by HR)' : ''}`
-                  : cell.date > today
-                    ? 'Not yet'
-                    : 'No record';
-                return (
-                  <Tooltip
-                    key={cell.date}
-                    title={`${line.person.displayName} · ${cell.date} · ${label}${
-                      cell.row && cell.row.payableMinutes > 0
-                        ? ` · ${formatMinutes(cell.row.payableMinutes)}`
-                        : ''
-                    }`}
-                    disableInteractive
-                  >
-                    <Box
-                      role="gridcell"
-                      component="button"
-                      type="button"
-                      data-testid={`muster-${line.person.employeeCode}-${cell.date}`}
-                      aria-label={`${line.person.displayName} ${cell.date}: ${label}`}
-                      onClick={() => onOpenDay(line.person.id, cell.date)}
-                      sx={{
-                        all: 'unset',
-                        cursor: 'pointer',
-                        display: 'grid',
-                        placeItems: 'center',
-                        borderBottom: '1px solid',
-                        borderColor: 'divider',
-                        bgcolor: isWeekend(cell.date) ? 'var(--g-nr-soft)' : undefined,
-                        '&:hover > span, &:focus-visible > span': {
-                          outline: '2px solid var(--g-accent)',
-                        },
-                      }}
-                    >
-                      <Box
-                        component="span"
-                        sx={{
-                          width: 28,
-                          height: 22,
-                          display: 'grid',
-                          placeItems: 'center',
-                          borderRadius: '6px',
-                          fontSize: 10.5,
-                          fontWeight: 800,
-                          bgcolor: tone?.bg,
-                          color: tone?.fg ?? 'text.disabled',
-                          position: 'relative',
-                        }}
-                      >
-                        {cell.code ? codeText[cell.code] : cell.date > today ? '' : '·'}
-                        {cell.row?.override && (
-                          <Box
-                            component="span"
-                            sx={{
-                              position: 'absolute',
-                              top: 1,
-                              right: 1,
-                              width: 5,
-                              height: 5,
-                              borderRadius: '50%',
-                              bgcolor: 'var(--g-accent)',
-                            }}
-                          />
-                        )}
-                      </Box>
-                    </Box>
-                  </Tooltip>
-                );
-              })}
-              {totalColumns.map((column) => (
+            <Box
+              role="columnheader"
+              sx={{
+                ...headCell,
+                width: NAME_WIDTH,
+                position: 'sticky',
+                left: 0,
+                zIndex: 3,
+                bgcolor: 'var(--g-base)',
+                px: 1.5,
+                py: 1,
+                fontSize: 12,
+                fontWeight: 800,
+              }}
+            >
+              Employee ({lines.length.toLocaleString('en-IN')})
+            </Box>
+            {dates.map((date) => {
+              const { day, weekday } = dayHeader(date);
+              return (
                 <Box
-                  key={column.key}
+                  key={date}
+                  role="columnheader"
+                  aria-label={date}
                   sx={{
-                    textAlign: 'right',
-                    px: 1,
-                    py: 0.75,
-                    fontSize: 12.5,
-                    fontWeight: 750,
-                    fontVariantNumeric: 'tabular-nums',
-                    borderBottom: '1px solid',
-                    borderColor: 'divider',
-                    borderLeft: column.key === 'present' ? '1px solid' : undefined,
-                    borderLeftColor: 'divider',
-                    color:
-                      column.key === 'lop' && line.totals.lop > 0
-                        ? 'var(--g-ab)'
-                        : column.key === 'pending' && line.totals.pending > 0
-                          ? 'var(--g-pn)'
-                          : undefined,
+                    ...headCell,
+                    width: CELL_WIDTH,
+                    textAlign: 'center',
+                    py: 0.5,
+                    color: isWeekend(date) ? 'text.disabled' : 'text.primary',
+                    outline: date === today ? '2px solid var(--g-accent)' : undefined,
+                    outlineOffset: -2,
                   }}
                 >
-                  {column.key === 'hours'
-                    ? (line.totals.payableMinutes / 60).toFixed(1)
-                    : line.totals[column.key]}
+                  <Typography sx={{ fontSize: 12, fontWeight: 800, lineHeight: 1.2 }}>
+                    {day}
+                  </Typography>
+                  <Typography sx={{ fontSize: 10, color: 'text.secondary', lineHeight: 1.2 }}>
+                    {weekday}
+                  </Typography>
                 </Box>
-              ))}
-            </Box>
+              );
+            })}
+            {totalColumns.map((column) => (
+              <Tooltip key={column.key} title={column.title}>
+                <Box
+                  role="columnheader"
+                  sx={{
+                    ...headCell,
+                    width: TOTAL_WIDTH,
+                    textAlign: 'right',
+                    px: 1,
+                    py: 1,
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    borderLeft: column.key === 'present' ? '1px solid' : undefined,
+                    borderLeftColor: 'divider',
+                  }}
+                >
+                  {column.label}
+                </Box>
+              </Tooltip>
+            ))}
+          </Box>
+
+          {/* Lines: plain elements styled by the grid's classes (fast with many people). */}
+          {visible.map((line) => (
+            <MusterLineView key={line.person.id} line={line} today={today} onOpenDay={onOpenDay} />
           ))}
         </Box>
         {lines.length === 0 && (
@@ -341,5 +237,160 @@ export const MusterGrid = memo(function MusterGrid({
         />
       </Stack>
     </Box>
+  );
+});
+
+const toneRules = Object.fromEntries(
+  (Object.keys(codeTones) as Array<Exclude<MusterCode, ''>>).map((code) => [
+    `& .mu-cell[data-code="${code}"] > span`,
+    { backgroundColor: codeTones[code].bg, color: codeTones[code].fg },
+  ]),
+);
+
+/** Styles for the line elements, set once on the grid instead of on each cell. */
+const lineStyles = {
+  '& .mu-row': { display: 'flex', contain: 'layout style' },
+  '& .mu-name': {
+    flex: 'none',
+    width: NAME_WIDTH,
+    position: 'sticky',
+    left: 0,
+    zIndex: 1,
+    bgcolor: 'var(--g-base)',
+    px: 1.5,
+    py: 0.5,
+    borderBottom: '1px solid',
+    borderColor: 'divider',
+    minWidth: 0,
+    overflow: 'hidden',
+  },
+  '& .mu-name b, & .mu-name small': {
+    display: 'block',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  '& .mu-name b': { fontSize: 12.5, fontWeight: 700 },
+  '& .mu-name small': { fontSize: 11, color: 'text.secondary' },
+  '& .mu-cell': {
+    all: 'unset',
+    flex: 'none',
+    width: CELL_WIDTH,
+    cursor: 'pointer',
+    display: 'grid',
+    placeItems: 'center',
+    borderBottom: '1px solid',
+    borderColor: 'divider',
+  },
+  '& .mu-cell[data-weekend]': { bgcolor: 'var(--g-nr-soft)' },
+  '& .mu-cell > span': {
+    width: 28,
+    height: 22,
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: '6px',
+    fontSize: 10.5,
+    fontWeight: 800,
+    color: 'text.disabled',
+    position: 'relative',
+  },
+  '& .mu-cell:hover > span, & .mu-cell:focus-visible > span': {
+    outline: '2px solid var(--g-accent)',
+  },
+  '& .mu-cell i': {
+    position: 'absolute',
+    top: 1,
+    right: 1,
+    width: 5,
+    height: 5,
+    borderRadius: '50%',
+    bgcolor: 'var(--g-accent)',
+  },
+  '& .mu-total': {
+    flex: 'none',
+    width: TOTAL_WIDTH,
+    boxSizing: 'border-box',
+    textAlign: 'right',
+    px: 1,
+    py: 0.75,
+    fontSize: 12.5,
+    fontWeight: 750,
+    fontVariantNumeric: 'tabular-nums',
+    borderBottom: '1px solid',
+    borderColor: 'divider',
+  },
+  '& .mu-total[data-first]': { borderLeft: '1px solid', borderLeftColor: 'divider' },
+  '& .mu-total[data-alert="lop"]': { color: 'var(--g-ab)' },
+  '& .mu-total[data-alert="pending"]': { color: 'var(--g-pn)' },
+  ...toneRules,
+} as const;
+
+const MusterLineView = memo(function MusterLineView({
+  line,
+  today,
+  onOpenDay,
+}: {
+  line: MusterLine;
+  today: string;
+  onOpenDay: (employeeId: string, workDate: string) => void;
+}) {
+  const { person } = line;
+  return (
+    <div role="row" className="mu-row">
+      <div role="rowheader" className="mu-name">
+        <b>{person.displayName}</b>
+        <small>
+          {person.employeeCode}
+          {person.departmentName ? ` · ${person.departmentName}` : ''}
+        </small>
+      </div>
+      {line.cells.map((cell) => {
+        const label = cell.code
+          ? `${musterCodeLabels[cell.code]}${cell.row?.override ? ' (corrected by HR)' : ''}`
+          : cell.date > today
+            ? 'Not yet'
+            : 'No record';
+        const hours =
+          cell.row && cell.row.payableMinutes > 0
+            ? ` · ${formatMinutes(cell.row.payableMinutes)}`
+            : '';
+        return (
+          <button
+            key={cell.date}
+            type="button"
+            role="gridcell"
+            className="mu-cell"
+            data-code={cell.code || undefined}
+            data-weekend={isWeekend(cell.date) || undefined}
+            data-testid={`muster-${person.employeeCode}-${cell.date}`}
+            aria-label={`${person.displayName} ${cell.date}: ${label}`}
+            title={`${person.displayName} · ${cell.date} · ${label}${hours}`}
+            onClick={() => onOpenDay(person.id, cell.date)}
+          >
+            <span>
+              {cell.code ? codeText[cell.code] : cell.date > today ? '' : '·'}
+              {cell.row?.override && <i />}
+            </span>
+          </button>
+        );
+      })}
+      {totalColumns.map((column) => (
+        <div
+          key={column.key}
+          className="mu-total"
+          data-first={column.key === 'present' || undefined}
+          data-alert={
+            (column.key === 'lop' && line.totals.lop > 0) ||
+            (column.key === 'pending' && line.totals.pending > 0)
+              ? column.key
+              : undefined
+          }
+        >
+          {column.key === 'hours'
+            ? (line.totals.payableMinutes / 60).toFixed(1)
+            : line.totals[column.key]}
+        </div>
+      ))}
+    </div>
   );
 });

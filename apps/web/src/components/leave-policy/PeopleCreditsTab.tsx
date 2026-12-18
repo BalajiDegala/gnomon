@@ -243,25 +243,25 @@ interface ReviewState {
 
 function Balance({ value, blocked }: { value: number | null; blocked?: boolean }) {
   return (
-    <Tooltip title={blocked ? 'Cannot be applied for (policy or probation)' : ''}>
-      <Typography
-        sx={{
-          fontSize: 12.5,
-          fontWeight: 650,
-          color:
-            value === null
-              ? 'text.disabled'
-              : value < 0
-                ? 'error.main'
-                : blocked
-                  ? 'text.secondary'
-                  : 'text.primary',
-          textDecoration: blocked && value !== null ? 'line-through' : undefined,
-        }}
-      >
-        {value === null ? 'Not set' : formatDays(value)}
-      </Typography>
-    </Tooltip>
+    // A native hover text: an MUI Tooltip on every balance cell made the grid slow to draw.
+    <Typography
+      title={blocked ? 'Cannot be applied for (policy or probation)' : undefined}
+      sx={{
+        fontSize: 12.5,
+        fontWeight: 650,
+        color:
+          value === null
+            ? 'text.disabled'
+            : value < 0
+              ? 'error.main'
+              : blocked
+                ? 'text.secondary'
+                : 'text.primary',
+        textDecoration: blocked && value !== null ? 'line-through' : undefined,
+      }}
+    >
+      {value === null ? 'Not set' : formatDays(value)}
+    </Typography>
   );
 }
 

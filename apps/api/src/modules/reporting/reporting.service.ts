@@ -23,8 +23,66 @@ import {
 import { isDefaultLopRow, isLopCounted } from '../employees/attendance-counting.service.js';
 import { Location } from '../employees/location.model.js';
 import { AttendanceOverride } from '../reconciliation/attendance-override.model.js';
+import { Shift } from '../shifts/shift.model.js';
+import { STANDARD_SHIFT } from '../shifts/shift.service.js';
 
 const REPORT_PERMISSIONS = ['attendance:all:read', 'attendance:team:read', 'audit:read'] as const;
+
+const indiaClock = new Intl.DateTimeFormat('en-GB', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Asia/Kolkata',
+});
+
+/** "09:00" India time of an instant. */
+function indiaTimeOfDay(instant: Date | null | undefined): string | null {
+  return instant ? indiaClock.format(instant) : null;
+}
+
+type WorkContextRow = AttendanceDetailsDto['rows'][number]['workContext'];
+type WorkContextSourceRow = NonNullable<AttendanceDetailsDto['rows'][number]['workContextSource']>;
+
+/**
+ * Shift and work mode for a day. Only website-timecard sessions record a
+ * chosen shift and mode, so office days known only from door punches would
+ * show neither: they get the default shift the day was calculated with, and
+ * office as the mode (office then home when home sessions follow punches).
+ */
+export function completeWorkContext(
+  context: WorkContextRow,
+  day: {
+    status: string;
+    officeEvidence: boolean;
+    expectedStart: Date | null | undefined;
+    expectedEnd: Date | null | undefined;
+  },
+  defaultShift: { id: string | null; name: string; startTime: string; endTime: string },
+): { workContext: WorkContextRow; workContextSource: WorkContextSourceRow } {
+  const workContext = { ...context, workModes: [...context.workModes] };
+  const source: WorkContextSourceRow = {
+    shift: context.shiftName ? 'chosen' : null,
+    mode: context.workModes.length ? 'chosen' : null,
+  };
+  const workingDay = !['weekend', 'holiday', 'leave'].includes(day.status);
+  if (!context.shiftName && (workingDay || day.officeEvidence)) {
+    const start = indiaTimeOfDay(day.expectedStart) ?? defaultShift.startTime;
+    const end = indiaTimeOfDay(day.expectedEnd) ?? defaultShift.endTime;
+    const sameHours = start === defaultShift.startTime && end === defaultShift.endTime;
+    workContext.shiftId = sameHours ? defaultShift.id : null;
+    workContext.shiftName = sameHours ? defaultShift.name : 'Standard hours';
+    workContext.shiftStartTime = start;
+    workContext.shiftEndTime = end;
+    source.shift = 'default';
+  }
+  if (day.officeEvidence && !workContext.workModes.includes('office')) {
+    // Door punches put the person in the office; any home sessions came after.
+    workContext.workModes.unshift('office');
+    workContext.workMode = 'office';
+    source.mode = context.workModes.length ? 'mixed' : 'punches';
+  }
+  return { workContext, workContextSource: source };
+}
 
 // Reconciliation keeps empty daily summaries after imports are removed (and can
 // create them just by viewing a date). Empty summaries are only shown when they
@@ -363,7 +421,18 @@ export async function buildAttendanceDetails(
     if (!input.includeInactive && employee?.status === 'inactive') return false;
     return !isDefaultLopRow(timecard) || isLopCounted(employee, timecard.workDate);
   });
-  const extras = await attendanceExtras(employees, visibleTimecards, monthStart, monthEnd);
+  const [extras, savedDefaultShift] = await Promise.all([
+    attendanceExtras(employees, visibleTimecards, monthStart, monthEnd),
+    Shift.findOne({ isDefault: true }).select({ name: 1, startTime: 1, endTime: 1 }).lean().exec(),
+  ]);
+  const defaultShift = savedDefaultShift
+    ? {
+        id: String(savedDefaultShift._id),
+        name: savedDefaultShift.name,
+        startTime: savedDefaultShift.startTime,
+        endTime: savedDefaultShift.endTime,
+      }
+    : { id: null, ...STANDARD_SHIFT };
   const rows: AttendanceDetailsDto['rows'] = visibleTimecards.map((timecard) => {
     const employee = employeeById.get(String(timecard.employeeId));
     const window = timecard.window;
@@ -424,19 +493,28 @@ export async function buildAttendanceDetails(
       },
       payableMinutes: calculated?.payableMinutes ?? 0,
       anomalies: calculated?.anomalies ?? [],
-      workContext: {
-        shiftId: timecard.workContext?.shiftId ? String(timecard.workContext.shiftId) : null,
-        shiftName: timecard.workContext?.shiftName ?? null,
-        shiftStartTime: timecard.workContext?.shiftStartTime ?? null,
-        shiftEndTime: timecard.workContext?.shiftEndTime ?? null,
-        workMode: timecard.workContext?.workMode ?? null,
-        // Older rows predate per-session work modes; fall back to the single mode.
-        workModes: timecard.workContext?.workModes?.length
-          ? timecard.workContext.workModes
-          : timecard.workContext?.workMode
-            ? [timecard.workContext.workMode]
-            : [],
-      },
+      ...completeWorkContext(
+        {
+          shiftId: timecard.workContext?.shiftId ? String(timecard.workContext.shiftId) : null,
+          shiftName: timecard.workContext?.shiftName ?? null,
+          shiftStartTime: timecard.workContext?.shiftStartTime ?? null,
+          shiftEndTime: timecard.workContext?.shiftEndTime ?? null,
+          workMode: timecard.workContext?.workMode ?? null,
+          // Older rows predate per-session work modes; fall back to the single mode.
+          workModes: timecard.workContext?.workModes?.length
+            ? timecard.workContext.workModes
+            : timecard.workContext?.workMode
+              ? [timecard.workContext.workMode]
+              : [],
+        },
+        {
+          status: calculated?.status ?? 'absent',
+          officeEvidence: Boolean(biometric?.eventCount || accessCard?.eventCount),
+          expectedStart: window?.expectedStart,
+          expectedEnd: window?.expectedEnd,
+        },
+        defaultShift,
+      ),
       designation: person?.designation ?? null,
       locationName: person?.locationName ?? null,
       employmentType: person?.employmentType ?? null,

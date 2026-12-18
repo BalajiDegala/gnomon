@@ -10,10 +10,10 @@ import { claimJobRun, finishJobRun } from './job-run.model.js';
 const CHECK_INTERVAL_MS = 15 * 60_000;
 const IST_OFFSET_MS = 330 * 60_000;
 /** Leave housekeeping runs from 00:30 India time, the directory sync from 02:00. */
-const LEAVE_FROM_MINUTE = 30;
-const LDAP_FROM_MINUTE = 120;
+export const LEAVE_FROM_MINUTE = 30;
+export const LDAP_FROM_MINUTE = 120;
 /** Long days are counted after the 07:00 workday boundary has closed the previous day. */
-const OVERTIME_FROM_MINUTE = 450;
+export const OVERTIME_FROM_MINUTE = 450;
 
 function indiaMinuteOfDay(now: Date): number {
   const india = new Date(now.getTime() + IST_OFFSET_MS);

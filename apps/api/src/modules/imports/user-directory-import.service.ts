@@ -1,5 +1,12 @@
 import { withAttendanceWriteLock } from './attendance-write-lock.js';
-import { getWorkDate, type UserDirectoryImportResponse } from '@gnomon/shared';
+import {
+  getWorkDate,
+  type UserDirectoryFieldChange,
+  type UserDirectoryImportResponse,
+  type UserDirectoryMatchKind,
+  type UserDirectoryPreview,
+  type UserDirectoryPreviewRow,
+} from '@gnomon/shared';
 import {
   departmentSetup,
   loadPolicies,
@@ -16,6 +23,7 @@ import {
   type EmployeeRecord,
 } from '../employees/employee.model.js';
 import { DepartmentApprovalPolicy } from '../policies/department-approval-policy.model.js';
+import { startCountingAttendance } from '../employees/attendance-counting.service.js';
 import { DailyTimecard } from '../reconciliation/daily-timecard.model.js';
 import { reconcileDailyTimecard } from '../reconciliation/reconciliation.service.js';
 import {
@@ -110,26 +118,35 @@ function mostCommon(values: Array<string | null>): string | null {
   );
 }
 
-function findApprover(name: string | null, employees: EmployeeRecord[]): EmployeeRecord | null {
+/** The one item whose name is `name` (exactly, or containing all its words). */
+function findByName<T>(name: string | null, items: T[], nameOf: (item: T) => string): T | null {
   if (!name) return null;
-  const exact = employees.filter(
-    (employee) => normalizedName(employeeDisplayName(employee)) === normalizedName(name),
-  );
+  const exact = items.filter((item) => normalizedName(nameOf(item)) === normalizedName(name));
   if (exact.length === 1) return exact[0]!;
   const nameParts = nameTokens(name);
-  const subset = employees.filter((employee) => {
-    const employeeParts = nameTokens(employeeDisplayName(employee));
-    return nameParts.every((part) => employeeParts.includes(part));
+  const subset = items.filter((item) => {
+    const itemParts = nameTokens(nameOf(item));
+    return nameParts.every((part) => itemParts.includes(part));
   });
   return subset.length === 1 ? subset[0]! : null;
 }
 
-function matchRowsToEmployees(rows: ParsedUserDirectoryRow[], employees: EmployeeRecord[]) {
+function findApprover(name: string | null, employees: EmployeeRecord[]): EmployeeRecord | null {
+  return findByName(name, employees, employeeDisplayName);
+}
+
+function matchRowsToEmployees(
+  rows: ParsedUserDirectoryRow[],
+  employees: EmployeeRecord[],
+  matchedBy = new Map<ParsedUserDirectoryRow, UserDirectoryMatchKind>(),
+) {
   const matches = new Map<ParsedUserDirectoryRow, EmployeeRecord>();
   const usedEmployees = new Set<string>();
+  let kind: UserDirectoryMatchKind = 'employee_id';
   const assign = (row: ParsedUserDirectoryRow, employee: EmployeeRecord | undefined) => {
     if (!employee || usedEmployees.has(String(employee._id)) || matches.has(row)) return false;
     matches.set(row, employee);
+    matchedBy.set(row, kind);
     usedEmployees.add(String(employee._id));
     return true;
   };
@@ -144,6 +161,7 @@ function matchRowsToEmployees(rows: ParsedUserDirectoryRow[], employees: Employe
       employees.find((employee) => employee.employeeCode === row.employeeId),
     );
   }
+  kind = 'user_id';
   for (const row of rows) {
     if (matches.has(row) || userIdCounts.get(row.userId) !== 1) continue;
     assign(
@@ -151,6 +169,7 @@ function matchRowsToEmployees(rows: ParsedUserDirectoryRow[], employees: Employe
       employees.find((employee) => employee.hrProfile?.userId === row.userId),
     );
   }
+  kind = 'email';
   for (const row of rows) {
     if (matches.has(row) || emailCounts.get(row.email) !== 1) continue;
     assign(
@@ -160,6 +179,7 @@ function matchRowsToEmployees(rows: ParsedUserDirectoryRow[], employees: Employe
       ),
     );
   }
+  kind = 'name';
   for (const row of rows) {
     if (matches.has(row)) continue;
     const candidates = employees.filter(
@@ -167,6 +187,7 @@ function matchRowsToEmployees(rows: ParsedUserDirectoryRow[], employees: Employe
     );
     if (candidates.length === 1) assign(row, candidates[0]);
   }
+  kind = 'door_id';
   for (const row of rows) {
     if (matches.has(row)) continue;
     const personnelIds = new Set(directoryPersonnelIdCandidates(row.employeeId));
@@ -195,6 +216,7 @@ function matchRowsToEmployees(rows: ParsedUserDirectoryRow[], employees: Employe
       return [{ row, employee: best.employee, score: best.score }];
     })
     .sort((left, right) => right.score - left.score);
+  kind = 'similar_name';
   for (const proposal of proposals) assign(proposal.row, proposal.employee);
   return matches;
 }
@@ -257,7 +279,11 @@ async function importUserDirectoryCsvUnlocked(input: {
   fileName: string;
   csvText: string;
   importedBy: string;
+  /** First counted day for new people (already checked); default today. */
+  countFrom?: string;
 }): Promise<UserDirectoryImportResponse> {
+  const today = getWorkDate(new Date());
+  const countFrom = input.countFrom ?? today;
   await Promise.all([Employee.syncIndexes(), DepartmentApprovalPolicy.createIndexes()]);
   const parsed = parseUserDirectoryCsv(input.csvText);
   if (parsed.rows.length === 0) {
@@ -306,10 +332,11 @@ async function importUserDirectoryCsvUnlocked(input: {
         attendanceIdentity: null,
         profileSource: 'users_csv',
         status: 'active',
-        // users.csv is the HR master list: its people are counted from today.
+        // users.csv is the HR master list: its people are counted from the
+        // chosen day (today unless HR picked an earlier joining date).
         attendanceCounting: {
           counted: true,
-          from: getWorkDate(new Date()),
+          from: countFrom,
           changedAt: new Date(),
           changedByUserId: null,
         },
@@ -491,10 +518,20 @@ async function importUserDirectoryCsvUnlocked(input: {
     { ordered: false },
   );
 
+  if (countFrom < today && createdEmployeeIds.size > 0) {
+    // A backdated start: create the missing attendance rows up to today.
+    await startCountingAttendance(
+      [...createdEmployeeIds].map((id) => new Types.ObjectId(id)),
+      countFrom,
+      input.importedBy,
+    );
+  }
+
   const attendanceIdentitiesLinked = importedEmployees.filter(
     (employee) => employee.attendanceIdentity,
   ).length;
   return {
+    countFrom,
     fileName: input.fileName,
     totalRows: parsed.totalRows,
     importedRows: parsed.rows.length,
@@ -512,4 +549,182 @@ export async function importUserDirectoryCsv(
   input: Parameters<typeof importUserDirectoryCsvUnlocked>[0],
 ) {
   return withAttendanceWriteLock(() => importUserDirectoryCsvUnlocked(input));
+}
+
+/* --------------------------------------------------- validation (dry run) */
+
+function workDateOf(value: Date | null | undefined): string | null {
+  return value ? getWorkDate(value) : null;
+}
+
+function fieldChanges(
+  row: ParsedUserDirectoryRow,
+  employee: EmployeeRecord,
+): UserDirectoryFieldChange[] {
+  const profile = employee.hrProfile;
+  const fields: Array<[field: string, label: string, from: string | null, to: string | null]> = [
+    ['employeeId', 'Emp ID', employee.employeeCode, row.employeeId],
+    ['fullName', 'Name', employeeDisplayName(employee), row.fullName],
+    ['userId', 'User ID', profile?.userId ?? null, row.userId],
+    ['email', 'Mail ID', profile?.mailId ?? employee.email, row.email],
+    ['designation', 'Designation', profile?.designation ?? null, row.designation],
+    ['departmentName', 'Department', profile?.departmentName ?? null, row.departmentName],
+    [
+      'leaveApprover1Name',
+      'Leave approver 1',
+      profile?.leaveApprover1Name ?? null,
+      row.leaveApprover1Name,
+    ],
+    [
+      'leaveApprover2Name',
+      'Leave approver 2',
+      profile?.leaveApprover2Name ?? null,
+      row.leaveApprover2Name,
+    ],
+    [
+      'emailTriggers',
+      'Email triggers',
+      profile ? [...profile.emailTriggers].sort().join(', ') || null : null,
+      [...row.emailTriggers].sort().join(', ') || null,
+    ],
+  ];
+  const changes = fields
+    .filter(([, , from, to]) => (from ?? '') !== (to ?? ''))
+    .map(([field, label, from, to]) => ({ field, label, from, to }));
+  if (employee.status === 'inactive') {
+    changes.push({ field: 'status', label: 'Status', from: 'Inactive', to: 'Active' });
+  }
+  return changes;
+}
+
+/**
+ * What importing this users.csv would do, without changing anything: who is
+ * new (and from which day they are counted), who already exists and what
+ * changes for them, rows with errors, and users.csv people missing from the file.
+ */
+export async function previewUserDirectoryCsv(input: {
+  fileName: string;
+  csvText: string;
+  /** First counted day for new people (already checked); default today. */
+  countFrom?: string;
+}): Promise<UserDirectoryPreview> {
+  const today = getWorkDate(new Date());
+  const countFrom = input.countFrom ?? today;
+  const parsed = parseUserDirectoryCsv(input.csvText);
+  const employees = await Employee.find().exec();
+  const matchedBy = new Map<ParsedUserDirectoryRow, UserDirectoryMatchKind>();
+  const matches = matchRowsToEmployees(parsed.rows, employees, matchedBy);
+  const systemEmployeeIds = new Set(
+    (await User.find().select({ employeeId: 1 }).lean().exec()).map((user) =>
+      String(user.employeeId),
+    ),
+  );
+  const matchedIds = new Set([...matches.values()].map((employee) => String(employee._id)));
+  const unresolved = new Set<string>();
+  const rowName = (row: ParsedUserDirectoryRow) => row.fullName;
+  const emailOwners = new Map(employees.map((employee) => [employee.email, employee]));
+
+  const rows: UserDirectoryPreviewRow[] = parsed.rows.map((row) => {
+    const employee = matches.get(row) ?? null;
+    const warnings: string[] = [];
+    const emailOwner = emailOwners.get(row.email);
+    if (emailOwner && (!employee || !emailOwner._id.equals(employee._id))) {
+      warnings.push(
+        `Mail ID is already used by ${employeeDisplayName(emailOwner)} (${emailOwner.employeeCode})`,
+      );
+    }
+    for (const approver of [row.leaveApprover1Name, row.leaveApprover2Name]) {
+      if (approver && !findByName(approver, parsed.rows, rowName)) {
+        warnings.push(`Approver "${approver}" is not in this file`);
+        unresolved.add(approver);
+      }
+    }
+    if (matchedBy.get(row) === 'similar_name' && employee) {
+      warnings.push(
+        `Matched by a similar name to ${employeeDisplayName(employee)}: check it is the same person`,
+      );
+    }
+    let doorProfileName: string | null = null;
+    if (!employee?.attendanceIdentity) {
+      const door = findDoorProfileForRow(
+        row,
+        employee ?? ({ _id: new Types.ObjectId() } as EmployeeRecord),
+        employees,
+        matchedIds,
+      );
+      if (door) doorProfileName = employeeDisplayName(door);
+    } else if (employee.profileSource !== 'users_csv') {
+      doorProfileName = employeeDisplayName(employee);
+    }
+    const changes = employee ? fieldChanges(row, employee) : [];
+    const counting = employee?.attendanceCounting;
+    return {
+      rowNumber: row.rowNumber,
+      employeeId: row.employeeId,
+      userId: row.userId,
+      email: row.email,
+      fullName: row.fullName,
+      designation: row.designation,
+      departmentName: row.departmentName,
+      leaveApprover1Name: row.leaveApprover1Name,
+      leaveApprover2Name: row.leaveApprover2Name,
+      action: !employee ? 'new' : changes.length > 0 ? 'update' : 'unchanged',
+      matchedBy: matchedBy.get(row) ?? null,
+      existing: employee
+        ? {
+            id: String(employee._id),
+            employeeCode: employee.employeeCode,
+            name: employeeDisplayName(employee),
+            status: employee.status,
+            profileSource: employee.profileSource,
+            addedOn: workDateOf(employee.createdAt),
+            lastImportedOn: workDateOf(employee.hrProfile?.importedAt),
+            counted: Boolean(counting?.counted),
+            countedFrom: counting?.counted ? (counting.from ?? null) : null,
+          }
+        : null,
+      changes,
+      countFrom: !employee ? countFrom : counting?.counted ? (counting.from ?? null) : null,
+      reactivates: employee?.status === 'inactive',
+      doorProfileName,
+      warnings,
+    };
+  });
+
+  const notInFile = employees
+    .filter(
+      (employee) =>
+        employee.profileSource === 'users_csv' &&
+        employee.status === 'active' &&
+        !matchedIds.has(String(employee._id)) &&
+        !systemEmployeeIds.has(String(employee._id)),
+    )
+    .map((employee) => ({
+      id: String(employee._id),
+      employeeCode: employee.employeeCode,
+      name: employeeDisplayName(employee),
+      departmentName: employee.hrProfile?.departmentName ?? null,
+      addedOn: workDateOf(employee.createdAt),
+      lastImportedOn: workDateOf(employee.hrProfile?.importedAt),
+    }))
+    .sort((left, right) => left.employeeCode.localeCompare(right.employeeCode));
+
+  return {
+    fileName: input.fileName,
+    totalRows: parsed.totalRows,
+    countFrom,
+    today,
+    summary: {
+      newPeople: rows.filter((row) => row.action === 'new').length,
+      updated: rows.filter((row) => row.action === 'update').length,
+      unchanged: rows.filter((row) => row.action === 'unchanged').length,
+      reactivated: rows.filter((row) => row.reactivates).length,
+      errors: parsed.errors.length,
+      notInFile: notInFile.length,
+    },
+    rows,
+    errors: parsed.errors,
+    notInFile,
+    unresolvedApproverNames: [...unresolved].sort(),
+  };
 }

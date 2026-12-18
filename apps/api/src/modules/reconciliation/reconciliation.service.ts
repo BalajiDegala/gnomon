@@ -1,5 +1,7 @@
 import {
+  defaultAttendanceSources,
   defaultWorkdayPolicy,
+  type AttendanceSources,
   getWorkDate,
   getWorkdayWindow,
   type DailyAttendanceStatus,
@@ -22,6 +24,7 @@ import {
   AttendanceOverride,
   type AttendanceOverrideDocument,
 } from './attendance-override.model.js';
+import { attendanceSourcesFor } from './attendance-sources.service.js';
 import { DailyTimecard } from './daily-timecard.model.js';
 
 export const SOURCE_MISMATCH_TOLERANCE_MINUTES = 15;
@@ -50,6 +53,8 @@ export interface ReconciliationInput {
   events: ReconciliationAttendanceEvent[];
   sessions: ReconciliationWorkSession[];
   timeEntries: ReconciliationTimeEntry[];
+  /** Punch sources that count on this day (Administration → Attendance sources). */
+  sources?: AttendanceSources;
 }
 
 type ReconciliationCalculation = Omit<DailyReconciliationDto, 'id'>;
@@ -79,9 +84,17 @@ export function applyApprovedLeaveToReconciliation(
     (anomaly) =>
       anomaly !== 'insufficient_hours' || calculation.calculated.grossMinutes < requiredMinutes,
   );
+  // "Not provisional" means the primary source is the one that decides the day.
+  const primarySummary =
+    calculation.calculated.primarySource === 'biometric'
+      ? calculation.sourceSummary.biometric
+      : calculation.calculated.primarySource === 'access_card'
+        ? calculation.sourceSummary.accessCard
+        : calculation.calculated.primarySource === 'website'
+          ? calculation.sourceSummary.website
+          : null;
   const hasCompletePrimaryEvidence =
-    calculation.calculated.primarySource === 'biometric' &&
-    calculation.sourceSummary.biometric.status === 'complete';
+    !calculation.calculated.provisional && primarySummary?.status === 'complete';
   return {
     ...calculation,
     calculated: {
@@ -250,8 +263,13 @@ export function calculateDailyReconciliation(
   const window = getWorkdayWindow(input.workDate);
   const workdayClosed = input.now >= window.end;
   const workingDay = isWorkingDay(input.workDate);
-  const biometric = summarizeBiometric(input.events);
-  const accessCard = summarizeAccessCard(input.events);
+  // A source that is turned off is ignored entirely, as if it had no punches.
+  const sources = input.sources ?? defaultAttendanceSources;
+  const events = input.events.filter((event) =>
+    event.source === 'biometric' ? sources.biometric : sources.accessCard,
+  );
+  const biometric = summarizeBiometric(events);
+  const accessCard = summarizeAccessCard(events);
   const website = summarizeWebsite(input.sessions, input.now, window.end);
   const showEntries = {
     totalMinutes: input.timeEntries.reduce((total, entry) => total + entry.durationMinutes, 0),
@@ -303,10 +321,10 @@ export function calculateDailyReconciliation(
 
   if (workingDay && workdayClosed) {
     if (!workingFromHome) {
-      if (!biometric.firstAt) anomalies.add('missing_biometric_in');
-      if (!biometric.lastAt) anomalies.add('missing_biometric_out');
-      if (!accessCard.firstAt) anomalies.add('missing_access_entry');
-      if (!accessCard.lastAt) anomalies.add('missing_access_exit');
+      if (sources.biometric && !biometric.firstAt) anomalies.add('missing_biometric_in');
+      if (sources.biometric && !biometric.lastAt) anomalies.add('missing_biometric_out');
+      if (sources.accessCard && !accessCard.firstAt) anomalies.add('missing_access_entry');
+      if (sources.accessCard && !accessCard.lastAt) anomalies.add('missing_access_exit');
     }
     // Website timecards are optional supporting evidence. If an employee starts a
     // website session it still participates in reconciliation, but an entirely
@@ -362,6 +380,16 @@ export function calculateDailyReconciliation(
     anomalies.add('show_time_exceeds_presence');
   }
 
+  // The source that decides an office day: biometric when it is on, else the
+  // access card when it is on, else the website timecard (as for home days).
+  const decider: ReconciliationSource = sources.biometric
+    ? 'biometric'
+    : sources.accessCard
+      ? 'access_card'
+      : 'website';
+  const deciderSummary =
+    decider === 'biometric' ? biometric : decider === 'access_card' ? accessCard : null;
+
   // Every working day starts as LOP ('absent'). Any biometric, access-card or
   // website-timecard evidence lifts it to partial; complete evidence that covers
   // the required hours makes it present.
@@ -378,9 +406,10 @@ export function calculateDailyReconciliation(
     meetsRequiredHours
   ) {
     status = 'present';
-  } else if (!mixedDay && biometric.status === 'complete' && meetsRequiredHours) status = 'present';
-  else if (
-    workingFromHome &&
+  } else if (!mixedDay && deciderSummary?.status === 'complete' && meetsRequiredHours) {
+    status = 'present';
+  } else if (
+    (workingFromHome || decider === 'website') &&
     website.status === 'complete' &&
     website.workedMinutes >= defaultWorkdayPolicy.requiredMinutes
   ) {
@@ -412,7 +441,7 @@ export function calculateDailyReconciliation(
       status,
       anomalies: anomalyList,
       workdayClosed,
-      provisional: primarySource !== 'biometric',
+      provisional: primarySource !== decider,
       requiresReview: anomalyList.length > 0,
     },
     generatedAt: input.now.toISOString(),
@@ -516,6 +545,7 @@ export async function reconcileDailyTimecard(
     events,
     sessions,
     timeEntries,
+    sources: await attendanceSourcesFor(workDate),
   });
   const pendingRegularisation = regularisations.find((request) =>
     ['pending_manager', 'pending_hr'].includes(request.status),

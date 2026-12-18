@@ -27,11 +27,13 @@ export type AppView =
   | 'catch-up'
   | 'regularisation'
   | 'leave'
+  | 'comp-off'
   | 'calendar'
   | 'team-calendar'
   | 'team-timesheets'
   | 'attendance-details'
   | 'system-events'
+  | 'monitoring'
   | 'leave-approvals'
   | 'regularisation-approvals'
   | 'comp-off-approvals'
@@ -49,10 +51,12 @@ export const appViewPaths: Record<AppView, string> = {
   'catch-up': '/catch-up',
   regularisation: '/regularisation',
   leave: '/leave',
+  'comp-off': '/comp-off',
   calendar: '/calendar',
   'team-calendar': '/team-calendar',
   'team-timesheets': '/team-timesheets',
   'attendance-details': '/attendance-details',
+  monitoring: '/monitoring',
   'system-events': '/system-events',
   'leave-approvals': '/leave-approvals',
   'regularisation-approvals': '/regularisation-approvals',
@@ -121,6 +125,12 @@ const employeeNavigation: NavigationItem[] = [
     label: 'Leave',
     icon: Gauge,
     requiredPermissions: ['leave:create'],
+  },
+  {
+    id: 'comp-off',
+    label: 'Comp off',
+    icon: Hourglass,
+    requiredPermissions: ['attendance:self:read'],
   },
   {
     id: 'calendar',
@@ -210,6 +220,17 @@ const reportingNavigation: NavigationItem[] = [
     label: 'Attendance details',
     icon: Fingerprint,
     requiredPermissions: ['attendance:team:read', 'attendance:all:read', 'audit:read'],
+  },
+  {
+    id: 'monitoring',
+    label: 'Monitoring',
+    icon: Gauge,
+    requiredPermissions: [
+      'attendance:team:read',
+      'attendance:all:read',
+      'audit:read',
+      'system:events:read',
+    ],
   },
   {
     id: 'system-events',

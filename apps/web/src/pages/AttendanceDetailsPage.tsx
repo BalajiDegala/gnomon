@@ -42,7 +42,7 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { AttendanceDayDrawer } from '../components/attendance/AttendanceDayDrawer';
 import { MusterGrid } from '../components/attendance/MusterGrid';
@@ -77,6 +77,8 @@ import {
   defaultSort,
   filterRowsExceptStatus,
   formatMinutes,
+  LATE_GRACE_MINUTES,
+  lateEarlyLabel,
   formatTime,
   groupFor,
   groupLabels,
@@ -113,7 +115,9 @@ const parseFlag = (value: string): '' | '1' | null =>
 
 /* ---------------------------------------------------------- preferences */
 
-const COLUMN_STORAGE_KEY = 'gnomon:attendance-details:visible-columns:v2';
+const COLUMN_STORAGE_KEY = 'gnomon:attendance-details:visible-columns:v3';
+/** Earlier saved choice; the new Late / early and Payable columns are added to it once. */
+const OLD_COLUMN_STORAGE_KEY = 'gnomon:attendance-details:visible-columns:v2';
 const DENSITY_STORAGE_KEY = 'gnomon:attendance-details:density';
 const COLUMN_ORDER_STORAGE_KEY = 'gnomon:attendance-details:column-order';
 const defaultVisibleColumns: AttendanceColumnId[] = [
@@ -122,10 +126,12 @@ const defaultVisibleColumns: AttendanceColumnId[] = [
   'date',
   'shift',
   'workMode',
+  'timing',
   'biometricIn',
   'biometricOut',
   'accessEntry',
   'accessExit',
+  'payable',
   'status',
 ];
 const columnLabels: Record<AttendanceColumnId, string> = {
@@ -134,6 +140,7 @@ const columnLabels: Record<AttendanceColumnId, string> = {
   date: 'Work date',
   shift: 'Shift',
   workMode: 'Work mode',
+  timing: 'Late / early',
   biometricIn: 'Biometric entry',
   biometricOut: 'Biometric exit',
   biometricSummary: 'Biometric summary',
@@ -151,6 +158,7 @@ const sortLabels: Record<AttendanceSortKey, string> = {
   date: 'Work date',
   shift: 'Shift',
   workMode: 'Work mode',
+  timing: 'Late / early',
   biometricIn: 'Biometric entry',
   biometricOut: 'Biometric exit',
   biometricDuration: 'Biometric duration',
@@ -210,6 +218,16 @@ const parseColumns = (value: unknown): AttendanceColumnId[] | null => {
   const valid = attendanceColumnIds.filter((id) => value.includes(id));
   return valid.length > 0 ? valid : null;
 };
+
+function readVisibleColumns(): AttendanceColumnId[] {
+  const saved = readStored<AttendanceColumnId[] | null>(COLUMN_STORAGE_KEY, parseColumns, null);
+  if (saved) return saved;
+  const older = readStored<AttendanceColumnId[] | null>(OLD_COLUMN_STORAGE_KEY, parseColumns, null);
+  if (!older) return defaultVisibleColumns;
+  return attendanceColumnIds.filter(
+    (id) => older.includes(id) || id === 'timing' || id === 'payable',
+  );
+}
 
 const parseStatusFilter = (value: string) => parseEnumValue(value, attendanceStatusFilters);
 const NO_VALUES: readonly string[] = [];
@@ -328,7 +346,13 @@ function WorkModeBadge({ row }: { row: AttendanceDetailsRow }) {
     <Box
       component="span"
       sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, whiteSpace: 'nowrap' }}
-      title={modes.length > 1 ? 'Started at the office, continued from home' : undefined}
+      title={
+        modes.length > 1
+          ? 'Started at the office, continued from home'
+          : row.workContextSource?.mode === 'punches'
+            ? 'Office: from door punches (no website timecard)'
+            : 'Chosen on the website timecard'
+      }
     >
       {modes.map((mode, index) => (
         <Fragment key={mode}>
@@ -360,6 +384,67 @@ function WorkModeBadge({ row }: { row: AttendanceDetailsRow }) {
 }
 
 /* --------------------------------------------------------------- toolbar */
+
+/**
+ * Search box that keeps typing smooth: the page filters only after a short
+ * pause, not on every key (thousands of rows are re-filtered each time).
+ */
+function SearchField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const [text, setText] = useState(value);
+  const latest = useRef(value);
+  useEffect(() => {
+    // Follow outside changes (Clear filters, back button).
+    if (value !== latest.current) {
+      latest.current = value;
+      setText(value);
+    }
+  }, [value]);
+  useEffect(() => {
+    if (text === latest.current) return;
+    const timer = window.setTimeout(() => {
+      latest.current = text;
+      onChange(text);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [onChange, text]);
+  return (
+    <TextField
+      size="small"
+      placeholder="Search name, code, department, shift…"
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      sx={{
+        width: { xs: '100%', sm: 240 },
+        '& .MuiOutlinedInput-root': { borderRadius: '10px', bgcolor: 'var(--g-base)' },
+      }}
+      slotProps={{
+        htmlInput: { maxLength: 100, 'aria-label': 'Search attendance' },
+        input: {
+          startAdornment: (
+            <InputAdornment position="start">
+              <Search size={16} />
+            </InputAdornment>
+          ),
+          endAdornment: text ? (
+            <InputAdornment position="end">
+              <IconButton
+                size="small"
+                aria-label="Clear search"
+                onClick={() => {
+                  latest.current = '';
+                  setText('');
+                  onChange('');
+                }}
+              >
+                <X size={14} />
+              </IconButton>
+            </InputAdornment>
+          ) : undefined,
+        },
+      }}
+    />
+  );
+}
 
 function ToolbarSelect<T extends string>({
   label,
@@ -538,7 +623,7 @@ function ColumnControl({
     ['Biometric', ['biometricIn', 'biometricOut', 'biometricSummary']],
     ['Access card', ['accessEntry', 'accessExit', 'accessSummary']],
     ['Website & time', ['website', 'timesheets', 'payable']],
-    ['Result', ['status']],
+    ['Result', ['timing', 'status']],
   ];
   return (
     <>
@@ -726,6 +811,10 @@ export function AttendanceDetailsPage() {
   );
   const [dayTarget, setDayTarget] = useState<{ employeeId: string; workDate: string } | null>(null);
   const [confirmRemind, setConfirmRemind] = useState(false);
+  const openDay = useCallback(
+    (employeeId: string, workDate: string) => setDayTarget({ employeeId, workDate }),
+    [],
+  );
   const { remind } = useAttendanceActions();
   const today = useMemo(() => todayWorkDate(), []);
   const [search, setSearch] = useUrlQueryState('q', '', parseShortSearch);
@@ -751,9 +840,7 @@ export function AttendanceDetailsPage() {
     parseSortRules,
     serializeSortRules,
   );
-  const [visibleColumns, setVisibleColumns] = useState<AttendanceColumnId[]>(() =>
-    readStored(COLUMN_STORAGE_KEY, parseColumns, defaultVisibleColumns),
-  );
+  const [visibleColumns, setVisibleColumns] = useState<AttendanceColumnId[]>(readVisibleColumns);
   const columnOrder = useStoredColumnOrder(COLUMN_ORDER_STORAGE_KEY, attendanceColumnIds);
   const [density, setDensity] = useState<'comfortable' | 'compact'>(() =>
     readStored(
@@ -776,7 +863,8 @@ export function AttendanceDetailsPage() {
   const details = useAttendanceDetails(month, inactive === '1', range);
   const attendance = details.attendance;
   const selectedMonth = month || attendance?.month || '';
-  const shownFrom = attendance?.dateFrom ?? range?.from ?? `${selectedMonth}-01`;
+  const shownFrom =
+    attendance?.dateFrom ?? range?.from ?? `${selectedMonth || today.slice(0, 7)}-01`;
   const shownTo = attendance?.dateTo ?? range?.to ?? shownFrom;
   const shownLabel = attendance ? rangeLabel(shownFrom, shownTo) : '';
   const setRange = ({ from, to }: { from: string; to: string }) => {
@@ -1027,14 +1115,25 @@ export function AttendanceDetailsPage() {
       minWidth: 140,
       render: (row) =>
         row.workContext.shiftName ? (
-          <TwoLine
-            primary={row.workContext.shiftName}
-            secondary={
-              row.workContext.shiftStartTime && row.workContext.shiftEndTime
-                ? `${row.workContext.shiftStartTime} – ${row.workContext.shiftEndTime}`
-                : undefined
+          <Box
+            title={
+              row.workContextSource?.shift === 'default'
+                ? 'No shift was chosen on the website timecard; the default shift applies'
+                : 'Shift chosen on the website timecard'
             }
-          />
+          >
+            <TwoLine
+              primary={row.workContext.shiftName}
+              secondary={[
+                row.workContext.shiftStartTime && row.workContext.shiftEndTime
+                  ? `${row.workContext.shiftStartTime} – ${row.workContext.shiftEndTime}`
+                  : null,
+                row.workContextSource?.shift === 'default' ? 'default' : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            />
+          </Box>
         ) : (
           <EmptyCell />
         ),
@@ -1045,6 +1144,30 @@ export function AttendanceDetailsPage() {
       sortKey: 'workMode',
       width: 90,
       render: (row) => <WorkModeBadge row={row} />,
+    },
+    timing: {
+      id: 'timing',
+      label: 'Late / early',
+      sortKey: 'timing',
+      minWidth: 120,
+      render: (row) => {
+        const label = lateEarlyLabel(row);
+        if (!label) return <EmptyCell />;
+        const onTime = label === 'On time';
+        return (
+          <Typography
+            title={`Shift ${row.workContext.shiftStartTime ?? ''}–${row.workContext.shiftEndTime ?? ''}; up to ${LATE_GRACE_MINUTES} min either side counts as on time`}
+            sx={{
+              fontSize: 12,
+              fontWeight: onTime ? 500 : 700,
+              whiteSpace: 'nowrap',
+              color: onTime ? 'text.secondary' : 'warning.dark',
+            }}
+          >
+            {label}
+          </Typography>
+        );
+      },
     },
     biometricIn: {
       id: 'biometricIn',
@@ -1437,37 +1560,7 @@ export function AttendanceDetailsPage() {
               boxShadow: 'var(--g-inset-sm)',
             }}
           >
-            <TextField
-              size="small"
-              placeholder="Search name, code, department, shift…"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              sx={{
-                width: { xs: '100%', sm: 240 },
-                '& .MuiOutlinedInput-root': { borderRadius: '10px', bgcolor: 'var(--g-base)' },
-              }}
-              slotProps={{
-                htmlInput: { maxLength: 100, 'aria-label': 'Search attendance' },
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <Search size={16} />
-                    </InputAdornment>
-                  ),
-                  endAdornment: search ? (
-                    <InputAdornment position="end">
-                      <IconButton
-                        size="small"
-                        aria-label="Clear search"
-                        onClick={() => setSearch('')}
-                      >
-                        <X size={14} />
-                      </IconButton>
-                    </InputAdornment>
-                  ) : undefined,
-                },
-              }}
-            />
+            <SearchField value={search} onChange={setSearch} />
             <ToolbarSelect
               label="Evidence"
               value={sourceFilter}
@@ -1654,7 +1747,7 @@ export function AttendanceDetailsPage() {
               dates={musterDates}
               today={today}
               fill={fullscreen}
-              onOpenDay={(employeeId, workDate) => setDayTarget({ employeeId, workDate })}
+              onOpenDay={openDay}
             />
           ) : (
             <DataGrid

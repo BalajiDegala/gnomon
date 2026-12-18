@@ -289,6 +289,41 @@ export function DataGrid<Row, SortKey extends string>({
         bgcolor: 'var(--g-base)',
         boxShadow: 'var(--g-raised)',
         border: '1px solid var(--g-border)',
+        // Data rows and cells are plain elements styled once here: a styled Box
+        // per cell rebuilt its CSS on every draw and made big pages slow.
+        '& .dg-row': {
+          display: 'grid',
+          gridTemplateColumns,
+          minHeight: rowHeight,
+          borderBottom: '1px solid',
+          borderColor: 'var(--g-line)',
+          bgcolor: 'var(--g-base)',
+        },
+        '& .dg-row > .dg-cell': { bgcolor: 'var(--g-base)' },
+        '& .dg-row[data-zebra], & .dg-row[data-zebra] > .dg-cell': {
+          bgcolor: 'color-mix(in srgb, var(--g-lo) 14%, var(--g-base))',
+        },
+        '& .dg-row:hover, & .dg-row:hover > .dg-cell': {
+          bgcolor: 'color-mix(in srgb, var(--g-accent) 10%, var(--g-base))',
+        },
+        '& .dg-row[data-clickable]': { cursor: 'pointer' },
+        '& .dg-cell': {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'flex-start',
+          minWidth: 0,
+          px: 1.5,
+          py: cellPy,
+          fontSize: 12.5,
+        },
+        '& .dg-cell[data-align=right]': { justifyContent: 'flex-end' },
+        '& .dg-cell[data-align=center]': { justifyContent: 'center' },
+        '& .dg-cell[data-sticky]': {
+          position: 'sticky',
+          left: 0,
+          zIndex: 1,
+          boxShadow: STICKY_SHADOW,
+        },
       }}
     >
       {/* Top horizontal scrollbar, mirrored with the grid body. */}
@@ -578,11 +613,13 @@ export function DataGrid<Row, SortKey extends string>({
                   </Box>
                 );
               }
-              const zebra = index % 2 === 1;
               return (
-                <Box
+                <div
                   key={getRowId(item.row)}
                   role="row"
+                  className="dg-row"
+                  data-zebra={index % 2 === 1 || undefined}
+                  data-clickable={onRowClick ? true : undefined}
                   onClick={
                     onRowClick
                       ? (event: MouseEvent<HTMLElement>) => {
@@ -597,36 +634,21 @@ export function DataGrid<Row, SortKey extends string>({
                         }
                       : undefined
                   }
-                  sx={{
-                    cursor: onRowClick ? 'pointer' : undefined,
-                    display: 'grid',
-                    gridTemplateColumns,
-                    minHeight: rowHeight,
-                    borderBottom: '1px solid',
-                    borderColor: 'var(--g-line)',
-                    bgcolor: zebra
-                      ? 'color-mix(in srgb, var(--g-lo) 14%, var(--g-base))'
-                      : 'var(--g-base)',
-                    '& > [role=cell]': {
-                      bgcolor: zebra
-                        ? 'color-mix(in srgb, var(--g-lo) 14%, var(--g-base))'
-                        : 'var(--g-base)',
-                    },
-                    '&:hover, &:hover > [role=cell]': {
-                      bgcolor: 'color-mix(in srgb, var(--g-accent) 10%, var(--g-base))',
-                    },
-                  }}
                 >
                   {columns.map((column) => (
-                    <Box
+                    <div
                       key={column.id}
                       role="cell"
-                      sx={{ ...cellBase(column), py: cellPy, fontSize: 12.5 }}
+                      className="dg-cell"
+                      data-align={
+                        column.align && column.align !== 'left' ? column.align : undefined
+                      }
+                      data-sticky={column.sticky || undefined}
                     >
                       {column.render(item.row)}
-                    </Box>
+                    </div>
                   ))}
-                </Box>
+                </div>
               );
             })
           )}

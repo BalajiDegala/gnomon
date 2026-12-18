@@ -133,6 +133,22 @@ The test database stays until the next seed (which wipes it). It holds only made
 
 ---
 
+## Large demo data (try pages at real size)
+
+`qa/e2e/scripts/demo.sh` builds a separate database, `gnomon_demo_e2e`, from `data/users.csv`. It holds every person in the file and about three months of biometric and access-card punches: on time, late, early out, missed punches, absences, and some work-from-home sessions. The real attendance calculation then runs for every person and day (about 4 minutes). It then serves the **production** build of the website on http://127.0.0.1:5274, so speed is what users see.
+
+| Command                        | What it does                                   |
+| ------------------------------ | ---------------------------------------------- |
+| `qa/e2e/scripts/demo.sh`       | Rebuild the demo data, then start the site     |
+| `qa/e2e/scripts/demo.sh start` | Start the site again on the existing demo data |
+| `qa/e2e/scripts/demo.sh stop`  | Stop the site                                  |
+
+Sign in as **demo.admin**, with the same password as the test accounts. Options: `DEMO_DAYS=92` sets the length of history; `DEMO_USERS_CSV=/path/users.csv` uses another file. The demo uses its own database and ports (API 4200, site 5274) and never touches the real database or the test stack.
+
+### Overtime situations for balajid
+
+`qa/e2e/scripts/demo-overtime.sh` adds three long days for `balajid` to the demo database: 25 h without stopping (18 h + 7 h across the 07:00 cutoff), 15 h in one day, and a 24 h day (15 h over the normal day). Sign in as `balajid` (same password as `demo.admin`) and open **Catch-up**; `demo.admin` approves. Run the script again to start over, also after rebuilding the demo data.
+
 ## What each test checks
 
 | File                               | Checks                                                                                                                                                                                                                                                                                                                                                                                    |

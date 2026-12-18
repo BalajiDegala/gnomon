@@ -21,11 +21,12 @@ import type { AppView } from '../navigation';
 import { AdministrationPage } from './AdministrationPage';
 import { ApprovalQueuePage } from './ApprovalQueuePage';
 import { CatchUpPage } from './CatchUpPage';
-import { CompOffApprovalsPage } from './CompOffApprovalsPage';
 import { HelpPage } from './HelpPage';
 import { AttendanceDetailsPage } from './AttendanceDetailsPage';
+import { MonitoringPage } from './MonitoringPage';
 import { AvailabilityPage } from './AvailabilityPage';
 import { CalendarPage } from './CalendarPage';
+import { CompOffPage } from './CompOffPage';
 import { LeavePage } from './LeavePage';
 import { PeoplePage } from './PeoplePage';
 import { RegularisationPage } from './RegularisationPage';
@@ -58,17 +59,21 @@ export function ModulePage({ view, onNavigate }: ModulePageProps) {
     return <RegularisationPage onOpenCatchUp={() => onNavigate('catch-up')} />;
   }
   if (view === 'leave') return <LeavePage onOpenCatchUp={() => onNavigate('catch-up')} />;
+  if (view === 'comp-off') return <CompOffPage onOpenCatchUp={() => onNavigate('catch-up')} />;
   if (view === 'calendar') return <CalendarPage />;
   if (view === 'team-calendar') {
     return <TeamCalendarPage onBack={() => onNavigate('overview')} />;
   }
   if (view === 'attendance-details') return <AttendanceDetailsPage />;
   if (view === 'system-events') return <SystemEventsPage />;
+  if (view === 'monitoring') return <MonitoringPage />;
   if (view === 'team-timesheets') return <TeamTimesheetsPage />;
   if (view === 'leave-approvals') {
     return <ApprovalQueuePage key="leave" kind="leave" />;
   }
-  if (view === 'comp-off-approvals') return <CompOffApprovalsPage />;
+  if (view === 'comp-off-approvals') {
+    return <ApprovalQueuePage key="comp-off" kind="comp-off" />;
+  }
   if (view === 'regularisation-approvals') {
     return <ApprovalQueuePage key="regularisations" kind="regularisations" />;
   }

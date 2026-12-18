@@ -31,7 +31,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import {
   availabilityModeLabels,
@@ -62,6 +62,7 @@ import { ModulePage } from '../pages/ModulePage';
 
 const drawerWidth = 272;
 const NAV_OPEN_STORAGE_KEY = 'gnomon:navigation:open';
+const NAV_FOLDED_STORAGE_KEY = 'gnomon:navigation:folded';
 const slideTransition = 'width 220ms ease, margin 220ms ease, transform 220ms ease';
 
 function readNavigationOpenPreference(): boolean {
@@ -69,6 +70,15 @@ function readNavigationOpenPreference(): boolean {
     return localStorage.getItem(NAV_OPEN_STORAGE_KEY) !== 'false';
   } catch {
     return true;
+  }
+}
+
+function readFoldedSections(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(NAV_FOLDED_STORAGE_KEY) ?? '[]');
+    return Array.isArray(saved) ? saved.filter((value) => typeof value === 'string') : [];
+  } catch {
+    return [];
   }
 }
 
@@ -81,31 +91,74 @@ interface NavigationListProps {
   activeView: AppView;
   items: NavigationItem[];
   label: string;
+  folded: boolean;
+  onToggleFolded: (label: string) => void;
   onSelect: (view: AppView) => void;
 }
 
-function NavigationList({ activeView, items, label, onSelect }: NavigationListProps) {
+function NavigationList({
+  activeView,
+  items,
+  label,
+  folded,
+  onToggleFolded,
+  onSelect,
+}: NavigationListProps) {
+  const listId = useId();
   if (items.length === 0) return null;
+  // A folded section still shows the page you are on, so you never lose your place.
+  const shown = folded ? items.filter((item) => item.id === activeView) : items;
 
   return (
-    <Box sx={{ px: 1.25, mb: 2.25 }}>
-      <Typography
-        variant="caption"
+    <Box sx={{ px: 1.25, mb: folded ? 1 : 2.25 }}>
+      <ButtonBase
+        disableRipple
+        aria-expanded={!folded}
+        aria-controls={listId}
+        title={folded ? `Show ${label}` : `Fold ${label}`}
+        onClick={() => onToggleFolded(label)}
         sx={{
-          display: 'block',
+          display: 'flex',
+          width: '100%',
+          justifyContent: 'flex-start',
+          gap: 0.75,
           px: 1.75,
+          py: 0.5,
           mb: 0.75,
+          borderRadius: '8px',
           color: 'var(--g-faint)',
-          fontSize: 11,
-          fontWeight: 600,
-          letterSpacing: 1.6,
-          textTransform: 'uppercase',
+          '&:hover': { color: 'var(--g-fg)' },
+          '&:focus-visible': { outline: '2px solid var(--g-accent)' },
+          '& svg': {
+            transition: 'transform 150ms ease',
+            transform: folded ? 'rotate(-90deg)' : 'none',
+          },
         }}
       >
-        {label}
-      </Typography>
-      <List disablePadding>
-        {items.map((item) => {
+        <Typography
+          component="span"
+          variant="caption"
+          sx={{
+            flex: 1,
+            textAlign: 'left',
+            color: 'inherit',
+            fontSize: 11,
+            fontWeight: 600,
+            letterSpacing: 1.6,
+            textTransform: 'uppercase',
+          }}
+        >
+          {label}
+          {folded && (
+            <Box component="span" sx={{ ml: 0.75, letterSpacing: 0, textTransform: 'none' }}>
+              ({items.length})
+            </Box>
+          )}
+        </Typography>
+        <ChevronDown size={13} />
+      </ButtonBase>
+      <List id={listId} disablePadding>
+        {shown.map((item) => {
           const Icon = item.icon;
           const selected = item.id === activeView;
           return (
@@ -175,6 +228,19 @@ export function AppShell() {
       // The preference is a convenience; ignore blocked storage.
     }
   }, [desktopOpen]);
+
+  const [foldedSections, setFoldedSections] = useState(readFoldedSections);
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_FOLDED_STORAGE_KEY, JSON.stringify(foldedSections));
+    } catch {
+      // The preference is a convenience; ignore blocked storage.
+    }
+  }, [foldedSections]);
+  const toggleSection = (label: string) =>
+    setFoldedSections((folded) =>
+      folded.includes(label) ? folded.filter((value) => value !== label) : [...folded, label],
+    );
 
   const toggleNavigation = () => {
     if (isDesktop) setDesktopOpen((open) => !open);
@@ -274,6 +340,8 @@ export function AppShell() {
             key={group.label}
             label={group.label}
             items={group.items}
+            folded={foldedSections.includes(group.label)}
+            onToggleFolded={toggleSection}
             activeView={activeView}
             onSelect={selectView}
           />

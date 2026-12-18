@@ -86,3 +86,24 @@ describe('settings', () => {
     expect(formatCompOffDays(2)).toBe('2 days');
   });
 });
+
+describe('MyOvertimeQuerySchema', () => {
+  it('accepts no period or a forward period of up to 400 days', async () => {
+    const { MyOvertimeQuerySchema } = await import('./overtime.js');
+    expect(MyOvertimeQuerySchema.safeParse({}).success).toBe(true);
+    expect(MyOvertimeQuerySchema.safeParse({ from: '2026-01-01', to: '2026-12-31' }).success).toBe(
+      true,
+    );
+  });
+
+  it('rejects half a period, a backwards one and one over 400 days', async () => {
+    const { MyOvertimeQuerySchema } = await import('./overtime.js');
+    expect(MyOvertimeQuerySchema.safeParse({ from: '2026-01-01' }).success).toBe(false);
+    expect(MyOvertimeQuerySchema.safeParse({ from: '2026-02-01', to: '2026-01-01' }).success).toBe(
+      false,
+    );
+    expect(MyOvertimeQuerySchema.safeParse({ from: '2025-01-01', to: '2026-12-31' }).success).toBe(
+      false,
+    );
+  });
+});

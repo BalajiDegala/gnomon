@@ -25,7 +25,11 @@ import {
 } from './attendance-import-change.service.js';
 import { importApprovalRoutesCsv } from './approval-route-import.service.js';
 import { ensureDailyAttendanceRecords } from '../reconciliation/daily-attendance.job.js';
-import { importUserDirectoryCsv } from './user-directory-import.service.js';
+import {
+  importUserDirectoryCsv,
+  previewUserDirectoryCsv,
+} from './user-directory-import.service.js';
+import { resolveCountFrom } from '../employees/attendance-counting.service.js';
 import { importLeaveBalanceWorkbook } from './leave-balance-import.service.js';
 import { importTimecardData } from './timecard-data-import.service.js';
 import { describeEvent } from '../system-events/request-context.js';
@@ -88,27 +92,42 @@ async function replacementRequest(request: Request, input: AttendanceFileImportI
   );
 }
 
-importRouter.post(
-  '/users/csv',
-  text({ type: ['text/csv', 'application/csv', 'text/plain'], limit: '2mb' }),
-  async (request, response) => {
-    if (typeof request.body !== 'string' || request.body.trim().length === 0) {
-      throw new HttpError(400, 'A non-empty users CSV file is required', 'CSV_REQUIRED');
-    }
-    const result = await importUserDirectoryCsv({
-      fileName: readFileName(request.get('x-file-name'), 'users.csv'),
-      csvText: request.body,
-      importedBy: request.authUser!.id,
-    });
-    if (result.importedRows > 0) {
-      // New directory employees get today's default LOP row straight away
-      // instead of waiting for the next scheduled run.
-      await ensureDailyAttendanceRecords(getWorkDate(new Date()));
-    }
-    describeEvent({ metadata: { result } });
-    response.status(result.importedRows > 0 ? 201 : 400).json(result);
-  },
-);
+const usersCsvBody = text({ type: ['text/csv', 'application/csv', 'text/plain'], limit: '2mb' });
+
+/** The users.csv body and the first counted day for new people (header x-count-from). */
+function usersCsvInput(request: Request) {
+  if (typeof request.body !== 'string' || request.body.trim().length === 0) {
+    throw new HttpError(400, 'A non-empty users CSV file is required', 'CSV_REQUIRED');
+  }
+  const header = request.get('x-count-from')?.trim();
+  if (header && !/^\d{4}-\d{2}-\d{2}$/.test(header)) {
+    throw new HttpError(400, 'Count-from date must be YYYY-MM-DD', 'INVALID_COUNT_FROM');
+  }
+  return {
+    fileName: readFileName(request.get('x-file-name'), 'users.csv'),
+    csvText: request.body,
+    countFrom: resolveCountFrom(header || undefined),
+  };
+}
+
+/** Validate: what the import would do, without changing anything. */
+importRouter.post('/users/csv/preview', usersCsvBody, async (request, response) => {
+  response.json(await previewUserDirectoryCsv(usersCsvInput(request)));
+});
+
+importRouter.post('/users/csv', usersCsvBody, async (request, response) => {
+  const result = await importUserDirectoryCsv({
+    ...usersCsvInput(request),
+    importedBy: request.authUser!.id,
+  });
+  if (result.importedRows > 0) {
+    // New directory employees get today's default LOP row straight away
+    // instead of waiting for the next scheduled run.
+    await ensureDailyAttendanceRecords(getWorkDate(new Date()));
+  }
+  describeEvent({ metadata: { result } });
+  response.status(result.importedRows > 0 ? 201 : 400).json(result);
+});
 
 importRouter.post(
   '/leave-balances/workbook',

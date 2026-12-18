@@ -21,6 +21,7 @@ import { useLocationAdministration } from '../lib/policies';
 import { confirmDiscardChanges } from '../lib/unsaved-changes';
 import { useUrlQueryState } from '../lib/url-query-state';
 import { AttendanceImportsPage } from './AttendanceImportsPage';
+import { AttendanceSourcesSection } from './AttendanceSourcesSection';
 import { LdapSettingsSection } from './LdapSettingsSection';
 import { LdapSyncSection } from './LdapSyncSection';
 import { LeaveBalanceImportSection } from './LeaveBalanceImportSection';
@@ -158,6 +159,15 @@ export function AdministrationPage() {
             {canManagePolicy && <TimecardDataImportSection onSaved={onSaved} />}
           </Stack>
         ),
+      },
+      {
+        id: 'attendance-sources',
+        group: 'Time & attendance',
+        label: 'Attendance sources',
+        description:
+          'Use or stop using biometric and access-card punches. Not used: attendance relies on the rest.',
+        visible: canManagePolicy,
+        render: (onSaved) => <AttendanceSourcesSection onSaved={onSaved} />,
       },
       {
         id: 'overtime',

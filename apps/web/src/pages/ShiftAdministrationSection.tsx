@@ -75,8 +75,7 @@ export function ShiftAdministrationSection({ onSaved }: { onSaved: (message: str
           sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' }, gap: 1.5 }}
         >
           <Box>
-            <Typography sx={{ fontSize: 15, fontWeight: 800 }}>Shifts</Typography>
-            <Typography sx={{ mt: 0.35, color: 'text.secondary', fontSize: 11.5 }}>
+            <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
               Employees pick one of the active shifts, plus office or home, when they start their
               timecard. The default shift is preselected.
             </Typography>

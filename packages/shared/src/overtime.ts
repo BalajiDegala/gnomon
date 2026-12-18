@@ -195,6 +195,8 @@ export const carryForwardStatusLabels: Record<CarryForwardStatus, string> = {
 export const OvertimeDecisionSchema = z.object({
   step: z.number().int().min(0).max(2),
   decision: z.enum(['approved', 'rejected', 'granted', 'adjusted']),
+  /** Null when Gnomon did it automatically. */
+  actorEmployeeId: z.string().nullable(),
   actorDisplayName: z.string(),
   comment: z.string(),
   days: z.number().nullable(),
@@ -261,11 +263,28 @@ export type OvertimeListDto = z.infer<typeof OvertimeListDtoSchema>;
 
 export const MyOvertimeDtoSchema = z.object({
   items: z.array(OvertimeDayDtoSchema),
+  /** Days Catch-up offers for requesting: comp off can be requested inside this window. */
+  requestWindow: z.object({ from: z.string().date(), to: z.string().date() }),
   normalDayHours: z.number(),
   requireApproval: z.boolean(),
   autoGrant: z.boolean(),
 });
 export type MyOvertimeDto = z.infer<typeof MyOvertimeDtoSchema>;
+
+/** Employee's own long days for a period (Comp off page); default is the Catch-up window. */
+export const MyOvertimeQuerySchema = z
+  .object({ from: z.string().date().optional(), to: z.string().date().optional() })
+  .refine((value) => Boolean(value.from) === Boolean(value.to), {
+    message: 'Give both from and to',
+  })
+  .refine(
+    (value) =>
+      !value.from ||
+      (value.from <= value.to! &&
+        Date.parse(value.to!) - Date.parse(value.from) <= 400 * 86_400_000),
+    { message: 'The period must run forwards and be at most 400 days' },
+  );
+export type MyOvertimeQuery = z.infer<typeof MyOvertimeQuerySchema>;
 
 export const RequestCompOffSchema = z.object({
   workDate: z.string().date(),

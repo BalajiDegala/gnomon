@@ -156,8 +156,7 @@ export function SmtpSettingsSection({ onSaved }: { onSaved: (message: string) =>
               <Mail size={18} />
             </Box>
             <Box>
-              <Typography sx={{ fontSize: 15, fontWeight: 800 }}>Email (SMTP)</Typography>
-              <Typography sx={{ mt: 0.35, color: 'text.secondary', fontSize: 11.5, maxWidth: 640 }}>
+              <Typography sx={{ mt: 0.5, color: 'text.secondary', fontSize: 11.5, maxWidth: 640 }}>
                 The mail server Gnomon uses for email triggers. Starts with Gmail; switch to your
                 own server any time by changing the server details below.
               </Typography>

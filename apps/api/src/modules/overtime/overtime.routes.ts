@@ -2,6 +2,7 @@ import {
   CompOffDecisionRequestSchema,
   OvertimeAdminActionSchema,
   OvertimeListQuerySchema,
+  MyOvertimeQuerySchema,
   RequestCompOffSchema,
   SendCarryForwardSchema,
 } from '@gnomon/shared';
@@ -34,7 +35,8 @@ overtimeRouter.get(
   '/mine',
   requirePermission('attendance:self:read'),
   async (request, response) => {
-    response.json(await listMyOvertime(request.authUser!));
+    const period = MyOvertimeQuerySchema.parse(request.query);
+    response.json(await listMyOvertime(request.authUser!, new Date(), period));
   },
 );
 overtimeRouter.post(

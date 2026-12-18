@@ -339,3 +339,88 @@ describe('calculateDailyReconciliation', () => {
     expect(result.sourceSummary).toEqual(calculated.sourceSummary);
   });
 });
+
+describe('attendance sources switched off', () => {
+  const at = (time: string) => new Date(`2026-07-27T${time}:00Z`);
+  const biometricDay = [
+    { source: 'biometric' as const, eventType: 'in' as const, occurredAt: at('03:30') },
+    { source: 'biometric' as const, eventType: 'out' as const, occurredAt: at('12:30') },
+  ];
+  const cardDay = [
+    { source: 'access_card' as const, eventType: 'entry' as const, occurredAt: at('03:30') },
+    { source: 'access_card' as const, eventType: 'exit' as const, occurredAt: at('12:30') },
+  ];
+  const officeSession = (start: string, stop: string) => ({
+    startedAt: at(start),
+    stoppedAt: at(stop),
+    status: 'completed' as const,
+    workMode: 'office' as const,
+  });
+
+  it('does not flag missing access-card punches when the access card is off', () => {
+    const result = calculate({
+      events: biometricDay,
+      sources: { biometric: true, accessCard: false },
+    });
+    expect(result.calculated).toMatchObject({
+      status: 'present',
+      provisional: false,
+      anomalies: [],
+    });
+  });
+
+  it('lets a complete access-card day decide when biometric is off', () => {
+    const result = calculate({
+      events: [...biometricDay.slice(0, 1), ...cardDay],
+      sources: { biometric: false, accessCard: true },
+    });
+    expect(result.sourceSummary.biometric.eventCount).toBe(0);
+    expect(result.calculated).toMatchObject({
+      primarySource: 'access_card',
+      status: 'present',
+      provisional: false,
+      anomalies: [],
+    });
+  });
+
+  it('keeps today’s rule unchanged: access card alone is not enough while biometric is on', () => {
+    const result = calculate({ events: cardDay });
+    expect(result.calculated.status).toBe('partial');
+    expect(result.calculated.anomalies).toContain('missing_biometric_in');
+  });
+
+  it('uses the website timecard for office days when both are off', () => {
+    const result = calculate({
+      events: [...biometricDay, ...cardDay],
+      sessions: [officeSession('03:30', '12:30')],
+      sources: { biometric: false, accessCard: false },
+    });
+    expect(result.sourceSummary.biometric.eventCount).toBe(0);
+    expect(result.sourceSummary.accessCard.eventCount).toBe(0);
+    expect(result.calculated).toMatchObject({
+      primarySource: 'website',
+      grossMinutes: 540,
+      status: 'present',
+      provisional: false,
+      anomalies: [],
+    });
+  });
+
+  it('keeps a short website-only office day partial and an empty one LOP when both are off', () => {
+    const sources = { biometric: false, accessCard: false };
+    const short = calculate({ sessions: [officeSession('03:30', '08:30')], sources });
+    expect(short.calculated.status).toBe('partial');
+    expect(short.calculated.anomalies).toEqual(['insufficient_hours']);
+    const empty = calculate({ events: biometricDay, sources });
+    expect(empty.calculated.status).toBe('absent');
+  });
+
+  it('counts a half day of leave with a complete website day when both are off', () => {
+    const calculated = calculate({
+      sessions: [officeSession('03:30', '08:30')],
+      sources: { biometric: false, accessCard: false },
+    });
+    const result = applyApprovedLeaveToReconciliation(calculated, 'first_half');
+    expect(result.calculated.status).toBe('present');
+  });
+});

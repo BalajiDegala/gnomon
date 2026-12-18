@@ -6,10 +6,17 @@ import type {
   CreateDepartmentRequest,
   UpdateDepartmentApprovalPolicyRequest,
   UserDirectoryImportResponse,
+  UserDirectoryPreview,
 } from '@gnomon/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useAuth } from './auth';
+
+interface UsersCsvUpload {
+  file: File;
+  /** First counted day for new people (YYYY-MM-DD); today when left out. */
+  countFrom?: string;
+}
 
 interface PreferencesResponse {
   preferences: ApprovalPreferencesDto;
@@ -78,16 +85,27 @@ export function useApprovalPreferences() {
       ]);
     },
   });
+  const usersCsvRequest = async (path: string, { file, countFrom }: UsersCsvUpload) => ({
+    method: 'POST',
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'x-file-name': encodeURIComponent(file.name),
+      ...(countFrom ? { 'x-count-from': countFrom } : {}),
+    },
+    body: await file.text(),
+    path,
+  });
+  const validate = useMutation({
+    mutationFn: async (input: UsersCsvUpload) => {
+      const { path, ...init } = await usersCsvRequest('/api/v1/imports/users/csv/preview', input);
+      return request<UserDirectoryPreview>(path, init);
+    },
+  });
   const upload = useMutation({
-    mutationFn: async (file: File) =>
-      request<UserDirectoryImportResponse>('/api/v1/imports/users/csv', {
-        method: 'POST',
-        headers: {
-          'content-type': 'text/csv; charset=utf-8',
-          'x-file-name': encodeURIComponent(file.name),
-        },
-        body: await file.text(),
-      }),
+    mutationFn: async (input: UsersCsvUpload) => {
+      const { path, ...init } = await usersCsvRequest('/api/v1/imports/users/csv', input);
+      return request<UserDirectoryImportResponse>(path, init);
+    },
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['administration', 'approval-preferences'] }),
@@ -120,7 +138,8 @@ export function useApprovalPreferences() {
     canImport,
     preferences: query.data?.preferences ?? null,
     isLoading: query.isLoading,
-    error: query.error ?? update.error ?? upload.error ?? approvalRouteUpload.error,
+    // users.csv validate/import errors are shown by the import card itself.
+    error: query.error ?? update.error ?? approvalRouteUpload.error,
     isSaving: update.isPending,
     // `variables` keep the last request after it finishes; only report it while saving.
     savingPolicyId: update.isPending ? (update.variables?.policyId ?? null) : null,
@@ -133,7 +152,12 @@ export function useApprovalPreferences() {
     resetDepartmentError: departments.reset,
     isUploading: upload.isPending,
     importResult: upload.data,
-    upload: (file: File) => upload.mutateAsync(file),
+    upload: (file: File, countFrom?: string) => upload.mutateAsync({ file, countFrom }),
+    /** Validate users.csv: what an import would do, without changing anything. */
+    validate: (file: File, countFrom?: string) => validate.mutateAsync({ file, countFrom }),
+    isValidating: validate.isPending,
+    validateError: validate.error,
+    resetValidation: validate.reset,
     isUploadingApprovalRoutes: approvalRouteUpload.isPending,
     approvalRouteImportResult: approvalRouteUpload.data,
     uploadApprovalRoutes: (file: File) => approvalRouteUpload.mutateAsync(file),

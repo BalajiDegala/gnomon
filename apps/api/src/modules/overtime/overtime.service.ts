@@ -415,6 +415,7 @@ async function toDtos(days: OvertimeDayDocument[]): Promise<OvertimeDayDto[]> {
         decisions: day.decisions.map((decision) => ({
           step: decision.step,
           decision: decision.decision,
+          actorEmployeeId: decision.actorEmployeeId ? String(decision.actorEmployeeId) : null,
           actorDisplayName: decision.actorDisplayName,
           comment: decision.comment,
           days: decision.days,
@@ -436,8 +437,13 @@ function catchUpRange(now: Date): { from: string; to: string } {
   return { from: previousMonthStart, to: addDays(today, -1) };
 }
 
-export async function listMyOvertime(user: AuthUser, now = new Date()): Promise<MyOvertimeDto> {
-  const range = catchUpRange(now);
+export async function listMyOvertime(
+  user: AuthUser,
+  now = new Date(),
+  period?: { from?: string; to?: string },
+): Promise<MyOvertimeDto> {
+  const window = catchUpRange(now);
+  const range = period?.from && period.to ? { from: period.from, to: period.to } : window;
   await refreshOvertimeDays({ ...range, employeeIds: [user.employeeId], now });
   const [days, settings] = await Promise.all([
     OvertimeDay.find({
@@ -451,6 +457,7 @@ export async function listMyOvertime(user: AuthUser, now = new Date()): Promise<
   ]);
   return {
     items: await toDtos(days),
+    requestWindow: window,
     normalDayHours: settings.normalDayHours,
     requireApproval: settings.requireApproval,
     autoGrant: settings.autoGrant,

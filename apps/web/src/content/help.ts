@@ -82,6 +82,7 @@ const employee: HelpGuide = {
           'If you worked through 07:00 without stopping, the hours left after the last step **carry forward to the next day only**. If that day is short, they fill it, and the button becomes **Send comp off & carry-forward**, which also sends the regularisation for you.',
           'If the next day already has a full normal day, the carried hours are dropped.',
           'A day still waiting for an answer about an automatic 07:00 stop, or on a regularisation, appears here once that is settled.',
+          'The **Comp off** page lists every long day of the year: your comp off balance, what each day earned, whether it is not sent yet, waiting, approved or rejected, the decision history, and the date granted comp off must be used by. Days from the start of last month up to yesterday can be requested there too.',
         ],
       ],
     },
@@ -163,7 +164,7 @@ const manager: HelpGuide = {
       id: 'comp-off',
       title: 'Approving comp off',
       body: [
-        '**Comp off approvals** lists comp off people requested for long days. It follows the same route as their leave: Approver 1, then the Approver 2 pool when the department uses two stages. Each row shows the hours worked and any carry-forward.',
+        '**Comp off approvals** lists comp off people requested for long days. It follows the same route as their leave: Approver 1, then the Approver 2 pool when the department uses two stages. It works like the other approval pages: **Waiting for me** and **Decided by me**, filters (dates, department, day type, stage), grouping, sorting, a column picker and **Export CSV**. Click a row to see the hours worked, the carry-forward and the reason, then approve, or reject with a comment.',
         'Carry-forward hours arrive as a regularisation (marked **Carry-forward** in the reason) and are approved like any other regularisation.',
       ],
     },
@@ -323,6 +324,7 @@ const admin: HelpGuide = {
           '**Communication → Email (SMTP)** — outgoing mail settings; send a test email to check them.',
           '**People & access → Directory** — server (use ldaps:// on port 636), base DN, service account and search filter. Use **Test** before saving.',
           '**Communication → Tips** — the hints shown to employees.',
+          '**Time & attendance → Attendance sources** — use or stop using **Biometric** and **Access card** punches, each on its own. A source that is not used is still imported but ignored: its missing punches are not flagged and it does not decide anyone’s status. With biometric off, a complete access-card day decides; with both off, the website timecard decides every day, office or home. A change applies from today; earlier days keep the rule they had. Monitoring stops expecting imports for a source that is off.',
           '**Time & attendance → Overtime settings** — normal day (8 or 9 h), comp-off steps, carry-forward, whether comp off needs approval, and what admins may do: grant without a request, change the amount, or grant everything automatically.',
           '**Time & attendance → Overtime & comp off** — every long day for the people you look after, including days nobody requested. Filter by dates, status, department or person; tick rows to **Grant**, **Adjust** or **Reject**; **Export to Excel** downloads the list.',
           '**System → Settings export / import** — save these settings to a JSON file or load them from one.',
@@ -343,6 +345,7 @@ const admin: HelpGuide = {
       id: 'monitoring',
       title: 'Monitoring and audit',
       body: [
+        '**Monitoring** (under Reporting) has two tabs. **Today’s workforce** shows who is in the office, working from home, on leave or not in yet, who came in late (more than 15 minutes after the shift start) and the same by department; click a number or a department to open those people in Attendance details for that day. Door punches arrive only when the biometric and card files are imported, so the page says how fresh they are. **System health** shows green, amber or red for the 15-minute attendance run, attendance imports, users.csv, Active Directory, email, errors and sign-ins, each with a link to where it is fixed. Both refresh every minute.',
         '**System events** records sign-ins, changes, imports, automatic stops, messages and errors, with who did it and from which address. Use it to answer “who changed this?” and to spot failures.',
         'Suggested routine: daily — check imports, rejected rows and pending approvals; month end — clear outstanding corrections before reports; before a new year — holidays and entitlements.',
       ],

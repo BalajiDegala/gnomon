@@ -28,6 +28,7 @@ import {
   leaveBalanceAdministrationRouter,
   locationAdministrationRouter,
 } from './modules/policies/policy.routes.js';
+import { attendanceSourcesRouter } from './modules/reconciliation/attendance-sources.routes.js';
 import { reconciliationRouter } from './modules/reconciliation/reconciliation.routes.js';
 import { reportingRouter } from './modules/reporting/reporting.routes.js';
 import {
@@ -47,6 +48,7 @@ import {
   systemEventMiddleware,
 } from './modules/system-events/system-event.middleware.js';
 import { systemEventRouter } from './modules/system-events/system-event.routes.js';
+import { monitoringRouter } from './modules/monitoring/monitoring.routes.js';
 import { timecardRouter } from './modules/timecard/timecard.routes.js';
 import { timesheetRouter } from './modules/timesheets/timesheet.routes.js';
 import { healthRouter } from './routes/health.routes.js';
@@ -106,7 +108,9 @@ app.use('/api/v1/administration/tips', tipsAdministrationRouter);
 app.use('/api/v1/administration/site-preferences', sitePreferencesAdministrationRouter);
 app.use('/api/v1/tips', tipsRouter);
 app.use('/api/v1/reconciliation', reconciliationRouter);
+app.use('/api/v1/attendance-sources', attendanceSourcesRouter);
 app.use('/api/v1/reports/events', systemEventRouter);
+app.use('/api/v1/monitoring', monitoringRouter);
 app.use('/api/v1/reports', reportingRouter);
 app.use('/api/v1/regularisations', regularisationRouter);
 app.use('/api/v1/approvals/regularisations', regularisationApprovalRouter);

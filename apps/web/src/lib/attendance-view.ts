@@ -10,6 +10,7 @@ export const attendanceSortKeys = [
   'date',
   'shift',
   'workMode',
+  'timing',
   'biometricIn',
   'biometricOut',
   'biometricDuration',
@@ -29,6 +30,7 @@ export const attendanceColumnIds = [
   'date',
   'shift',
   'workMode',
+  'timing',
   'biometricIn',
   'biometricOut',
   'biometricSummary',
@@ -233,6 +235,28 @@ export function workModeShortLabel(row: AttendanceDetailsRow): string {
     .join(' → ');
 }
 
+/** Minutes late in plus minutes early out; null for a day with no in or out. */
+export function lateEarlyMinutes(row: AttendanceDetailsRow): number | null {
+  if (!row.attendanceStart && !row.attendanceEnd) return null;
+  return (row.lateMinutes ?? 0) + (row.earlyMinutes ?? 0);
+}
+
+function shortMinutes(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`;
+}
+
+/** "Late 25m · Early 1h 10m", "On time", or "" with no in or out (grace applies). */
+export function lateEarlyLabel(row: AttendanceDetailsRow): string {
+  if (lateEarlyMinutes(row) === null) return '';
+  const parts: string[] = [];
+  if ((row.lateMinutes ?? 0) > LATE_GRACE_MINUTES)
+    parts.push(`Late ${shortMinutes(row.lateMinutes ?? 0)}`);
+  if ((row.earlyMinutes ?? 0) > LATE_GRACE_MINUTES)
+    parts.push(`Early ${shortMinutes(row.earlyMinutes ?? 0)}`);
+  return parts.join(' · ') || 'On time';
+}
+
 /* ---------------------------------------------------------------- sorting */
 
 export const defaultSort: readonly SortRule[] = [{ key: 'date', direction: 'desc' }];
@@ -246,6 +270,7 @@ export function initialDirection(key: AttendanceSortKey): 'asc' | 'desc' {
     'website',
     'timesheets',
     'payable',
+    'timing',
   ].includes(key)
     ? 'desc'
     : 'asc';
@@ -306,6 +331,8 @@ export function sortValue(
       return row.workContext.shiftName;
     case 'workMode':
       return workModeShortLabel(row) || null;
+    case 'timing':
+      return lateEarlyMinutes(row);
     case 'biometricIn':
       return row.biometric.firstAt;
     case 'biometricOut':
@@ -329,6 +356,14 @@ export function sortValue(
   }
 }
 
+/**
+ * One shared collator: localeCompare with options builds a new one on every
+ * call, which makes sorting tens of thousands of rows take seconds.
+ */
+const textOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const groupOrder = new Intl.Collator(undefined, { numeric: true });
+const plainOrder = new Intl.Collator();
+
 /** Empty values always sort last, whichever the direction. */
 function compareValues(
   left: string | number | null,
@@ -340,10 +375,7 @@ function compareValues(
   if (right === null) return -1;
   const sign = direction === 'asc' ? 1 : -1;
   if (typeof left === 'number' && typeof right === 'number') return (left - right) * sign;
-  return (
-    String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: 'base' }) *
-    sign
-  );
+  return textOrder.compare(String(left), String(right)) * sign;
 }
 
 export function compareRows(
@@ -360,8 +392,8 @@ export function compareRows(
     if (result) return result;
   }
   return (
-    left.employeeDisplayName.localeCompare(right.employeeDisplayName) ||
-    right.workDate.localeCompare(left.workDate)
+    plainOrder.compare(left.employeeDisplayName, right.employeeDisplayName) ||
+    (left.workDate < right.workDate ? 1 : left.workDate > right.workDate ? -1 : 0)
   );
 }
 
@@ -453,6 +485,10 @@ export const rangePresetLabels: Record<RangePreset, string> = {
   last_month: 'Last month',
 };
 
+function isWorkDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`));
+}
+
 export function shiftDate(date: string, days: number): string {
   const value = new Date(`${date}T00:00:00.000Z`);
   value.setUTCDate(value.getUTCDate() + days);
@@ -500,6 +536,7 @@ export function monthRange(month: string): { from: string; to: string } {
 /** Every date from–to (inclusive). */
 export function datesBetween(from: string, to: string): string[] {
   const dates: string[] = [];
+  if (!isWorkDate(from) || !isWorkDate(to)) return dates;
   for (let date = from; date <= to && dates.length < 400; date = shiftDate(date, 1)) {
     dates.push(date);
   }
@@ -606,7 +643,7 @@ export function buildMuster(
     }
   }
   return [...known.values()]
-    .sort((left, right) => left.displayName.localeCompare(right.displayName))
+    .sort((left, right) => plainOrder.compare(left.displayName, right.displayName))
     .map((person) => {
       const days = byPerson.get(person.id);
       const totals: MusterTotals = {
@@ -774,7 +811,7 @@ export function groupFor(row: AttendanceDetailsRow, groupBy: AttendanceGroupBy):
 
 function compareGroupOrder(left: string | number, right: string | number): number {
   if (typeof left === 'number' && typeof right === 'number') return left - right;
-  return String(left).localeCompare(String(right), undefined, { numeric: true });
+  return groupOrder.compare(String(left), String(right));
 }
 
 /** Sorts rows by the sort rules; when grouped, groups come first in their natural order. */
@@ -783,15 +820,13 @@ export function orderRows(
   rules: readonly SortRule[],
   groupBy: AttendanceGroupBy,
 ): AttendanceDetailsRow[] {
-  return [...rows].sort((left, right) => {
-    if (groupBy !== 'none') {
-      const leftGroup = groupFor(left, groupBy);
-      const rightGroup = groupFor(right, groupBy);
-      const byGroup = compareGroupOrder(leftGroup.order, rightGroup.order);
-      if (byGroup) return byGroup;
-    }
-    return compareRows(left, right, rules);
-  });
+  if (groupBy === 'none') return [...rows].sort((left, right) => compareRows(left, right, rules));
+  // Work out each row's group once, not on every comparison.
+  const order = new Map(rows.map((row) => [row, groupFor(row, groupBy).order]));
+  return [...rows].sort(
+    (left, right) =>
+      compareGroupOrder(order.get(left)!, order.get(right)!) || compareRows(left, right, rules),
+  );
 }
 
 /* ----------------------------------------------------------------- export */
@@ -816,6 +851,11 @@ const exportCells: Record<AttendanceColumnId, readonly ExportCell[]> = {
     ],
   ],
   workMode: [['Work mode', workModeShortLabel]],
+  timing: [
+    ['Late / early', lateEarlyLabel],
+    ['Late by (min)', (row) => row.lateMinutes ?? 0],
+    ['Left early by (min)', (row) => row.earlyMinutes ?? 0],
+  ],
   biometricIn: [
     ['Biometric entry', (row) => (row.biometric.firstAt ? formatTime(row.biometric.firstAt) : '')],
   ],

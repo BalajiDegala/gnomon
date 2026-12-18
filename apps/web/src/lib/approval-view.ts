@@ -1,43 +1,58 @@
-import type { LeaveRequestDto, RegularisationRequestDto } from '@gnomon/shared';
+import {
+  carryForwardStatusLabels,
+  formatCompOffDays,
+  formatMinutesAsHours,
+  overtimeStatusLabels,
+  type LeaveRequestDto,
+  type OvertimeDayDto,
+  type RegularisationRequestDto,
+} from '@gnomon/shared';
 
 import type { CsvValue } from './csv';
 
 /**
- * One row model for both approval queues, so filters, grouping, sorting,
- * columns and export behave the same for regularisation and leave.
+ * One row model for every approval queue, so filters, grouping, sorting,
+ * columns and export behave the same for regularisation, leave and comp off.
  */
-export type ApprovalKind = 'regularisations' | 'leave';
+export type ApprovalKind = 'regularisations' | 'leave' | 'comp-off';
+export type ApprovalDecision = 'approved' | 'rejected' | 'granted' | 'adjusted';
 
 export interface ApprovalRow {
   id: string;
   kind: ApprovalKind;
   employeeName: string;
   employeeCode: string;
-  /** Work date (regularisation) or first leave date. */
+  /** Comp off only; empty for the other queues. */
+  department: string;
+  /** Work date (regularisation, comp off) or first leave date. */
   date: string;
   dateLabel: string;
-  /** Source (regularisation) or leave type. */
+  /** Source (regularisation), leave type or day type (comp off). */
   category: string;
-  /** Corrected time window (regularisation) or day part (leave). */
+  /** Corrected time window (regularisation), day part (leave) or hours worked (comp off). */
   detail: string;
-  /** Minutes (regularisation) or days (leave). */
+  /** Minutes (regularisation) or days (leave, comp off). */
   amount: number;
   amountLabel: string;
+  /** Hours carried to the next day (comp off); empty when nothing carries. */
+  carry: string;
   reason: string;
   status: string;
   stage: string;
   submittedAt: string;
-  myDecision: 'approved' | 'rejected' | null;
+  myDecision: ApprovalDecision | null;
   myDecidedAt: string | null;
   myComment: string;
 }
 
 export const approvalColumnIds = [
   'employee',
+  'department',
   'date',
   'category',
   'detail',
   'amount',
+  'carry',
   'reason',
   'stage',
   'submitted',
@@ -46,14 +61,32 @@ export const approvalColumnIds = [
 ] as const;
 export type ApprovalColumnId = (typeof approvalColumnIds)[number];
 
+/** Department and carry-forward are only known for comp off. */
+export function approvalColumnApplies(kind: ApprovalKind, id: ApprovalColumnId): boolean {
+  return kind === 'comp-off' || (id !== 'department' && id !== 'carry');
+}
+
 export function approvalColumnLabels(kind: ApprovalKind): Record<ApprovalColumnId, string> {
-  const leave = kind === 'leave';
+  const own = {
+    regularisations: {
+      date: 'Work date',
+      category: 'Source',
+      detail: 'Corrected time',
+      amount: 'Duration',
+    },
+    leave: { date: 'Dates', category: 'Leave type', detail: 'Day part', amount: 'Days' },
+    'comp-off': {
+      date: 'Work date',
+      category: 'Day type',
+      detail: 'Hours worked',
+      amount: 'Comp off',
+    },
+  }[kind];
   return {
     employee: 'Employee',
-    date: leave ? 'Dates' : 'Work date',
-    category: leave ? 'Leave type' : 'Source',
-    detail: leave ? 'Day part' : 'Corrected time',
-    amount: leave ? 'Days' : 'Duration',
+    department: 'Department',
+    ...own,
+    carry: 'Carry-forward',
     reason: 'Reason',
     stage: 'Stage',
     submitted: 'Submitted',
@@ -62,17 +95,24 @@ export function approvalColumnLabels(kind: ApprovalKind): Record<ApprovalColumnI
   };
 }
 
-export const defaultVisibleApprovalColumns: readonly ApprovalColumnId[] = [
+const defaultVisibleApprovalColumns: readonly ApprovalColumnId[] = [
   'employee',
+  'department',
   'date',
   'category',
   'detail',
   'amount',
+  'carry',
   'reason',
   'stage',
   'submitted',
   'decision',
 ];
+
+/** A comp off reason usually repeats the hours, so that column starts hidden there. */
+export function defaultApprovalColumns(kind: ApprovalKind): ApprovalColumnId[] {
+  return defaultVisibleApprovalColumns.filter((id) => kind !== 'comp-off' || id !== 'reason');
+}
 
 export function parseVisibleApprovalColumns(value: unknown): ApprovalColumnId[] | null {
   if (!Array.isArray(value)) return null;
@@ -100,8 +140,8 @@ const dayPartLabels: Record<LeaveRequestDto['dayPart'], string> = {
 
 function myDecisionOf(
   decisions: ReadonlyArray<{
-    decision: 'approved' | 'rejected';
-    actorEmployeeId?: string;
+    decision: ApprovalDecision;
+    actorEmployeeId?: string | null;
     comment: string;
     decidedAt: string;
   }>,
@@ -131,12 +171,14 @@ export function regularisationRow(
     kind: 'regularisations',
     employeeName: request.employeeDisplayName,
     employeeCode: request.employeeCode,
+    department: '',
     date: request.workDate,
     dateLabel: request.workDate,
     category: sourceLabels[request.source] ?? request.source,
     detail: `${formatTime(request.requestedStart)} – ${formatTime(request.requestedEnd)}`,
     amount: request.requestedMinutes,
     amountLabel: formatMinutes(request.requestedMinutes),
+    carry: '',
     reason: request.reason,
     status: request.status,
     stage:
@@ -157,6 +199,7 @@ export function leaveRow(
     kind: 'leave',
     employeeName: request.employeeDisplayName,
     employeeCode: request.employeeCode,
+    department: '',
     date: request.startDate,
     dateLabel:
       request.startDate === request.endDate
@@ -166,6 +209,7 @@ export function leaveRow(
     detail: dayPartLabels[request.dayPart],
     amount: request.requestedDays,
     amountLabel: String(request.requestedDays),
+    carry: '',
     reason: request.reason,
     status: request.status,
     stage:
@@ -178,6 +222,57 @@ export function leaveRow(
   };
 }
 
+const dayKindLabels: Record<OvertimeDayDto['dayKind'], string> = {
+  working: 'Working day',
+  day_off: 'Day off',
+  holiday: 'Holiday',
+};
+
+export const dayKindLabel = (day: OvertimeDayDto) => dayKindLabels[day.dayKind];
+
+export function compOffStage(day: OvertimeDayDto): string {
+  return day.status === 'applied'
+    ? `Approver ${Math.min(day.currentStep, day.approvalSteps)} of ${day.approvalSteps}`
+    : overtimeStatusLabels[day.status];
+}
+
+/** "2 h (Ready to send)"; empty when nothing carries. */
+export function compOffCarry(day: OvertimeDayDto): string {
+  return day.carryMinutes > 0
+    ? `${formatMinutesAsHours(day.carryMinutes)} (${carryForwardStatusLabels[day.carryStatus]})`
+    : '';
+}
+
+export function compOffRow(day: OvertimeDayDto, employeeId: string | undefined): ApprovalRow {
+  const days = day.grantedDays ?? day.requestedDays ?? day.earnedDays;
+  return {
+    id: day.id,
+    kind: 'comp-off',
+    employeeName: day.employeeDisplayName,
+    employeeCode: day.employeeCode,
+    department: day.departmentName ?? '',
+    date: day.workDate,
+    dateLabel: day.workDate,
+    category: dayKindLabel(day),
+    detail: `${formatMinutesAsHours(day.workedMinutes)} (${formatMinutesAsHours(day.extraMinutes)} extra)`,
+    amount: days,
+    amountLabel: formatCompOffDays(days),
+    carry: compOffCarry(day),
+    reason: day.reason,
+    status:
+      day.status === 'applied'
+        ? day.currentStep === 2
+          ? 'pending_hr'
+          : 'pending_manager'
+        : day.status === 'granted_by_admin'
+          ? 'approved'
+          : day.status,
+    stage: compOffStage(day),
+    submittedAt: day.requestedAt ?? '',
+    ...myDecisionOf(day.decisions, employeeId),
+  };
+}
+
 /* -------------------------------------------------------------- filters */
 
 export interface ApprovalFilters {
@@ -185,12 +280,22 @@ export interface ApprovalFilters {
   stages: readonly string[];
   categories: readonly string[];
   decisions: readonly string[];
+  departments: readonly string[];
   dateFrom: string;
   dateTo: string;
 }
 
+const decisionLabels: Record<ApprovalDecision, string> = {
+  approved: 'Approved',
+  rejected: 'Rejected',
+  granted: 'Granted',
+  adjusted: 'Amount changed',
+};
+
 export const decisionLabel = (row: ApprovalRow) =>
-  row.myDecision === 'approved' ? 'Approved' : row.myDecision === 'rejected' ? 'Rejected' : '—';
+  row.myDecision ? decisionLabels[row.myDecision] : '—';
+
+export const departmentLabel = (row: ApprovalRow) => row.department || 'No department';
 
 export function filterApprovals(rows: readonly ApprovalRow[], filters: ApprovalFilters) {
   const term = filters.search.trim().toLowerCase();
@@ -198,12 +303,20 @@ export function filterApprovals(rows: readonly ApprovalRow[], filters: ApprovalF
     if (filters.stages.length && !filters.stages.includes(row.stage)) return false;
     if (filters.categories.length && !filters.categories.includes(row.category)) return false;
     if (filters.decisions.length && !filters.decisions.includes(decisionLabel(row))) return false;
+    if (filters.departments.length && !filters.departments.includes(departmentLabel(row))) {
+      return false;
+    }
     if (filters.dateFrom && row.date < filters.dateFrom) return false;
     if (filters.dateTo && row.date > filters.dateTo) return false;
     if (!term) return true;
-    return [row.employeeName, row.employeeCode, row.reason, row.category, row.stage].some((value) =>
-      value.toLowerCase().includes(term),
-    );
+    return [
+      row.employeeName,
+      row.employeeCode,
+      row.department,
+      row.reason,
+      row.category,
+      row.stage,
+    ].some((value) => value.toLowerCase().includes(term));
   });
 }
 
@@ -272,6 +385,8 @@ function sortValue(row: ApprovalRow, key: ApprovalSortKey): string | number {
   switch (key) {
     case 'employee':
       return `${row.employeeName} ${row.employeeCode}`;
+    case 'department':
+      return row.department;
     case 'date':
       return row.date;
     case 'category':
@@ -280,6 +395,8 @@ function sortValue(row: ApprovalRow, key: ApprovalSortKey): string | number {
       return row.detail;
     case 'amount':
       return row.amount;
+    case 'carry':
+      return row.carry;
     case 'reason':
       return row.reason;
     case 'stage':
@@ -298,6 +415,7 @@ function sortValue(row: ApprovalRow, key: ApprovalSortKey): string | number {
 export const approvalGroupOptions = [
   'none',
   'employee',
+  'department',
   'stage',
   'category',
   'month',
@@ -309,8 +427,9 @@ export function approvalGroupLabels(kind: ApprovalKind): Record<ApprovalGroupBy,
   return {
     none: 'No grouping',
     employee: 'Employee',
+    department: 'Department',
     stage: 'Stage',
-    category: kind === 'leave' ? 'Leave type' : 'Source',
+    category: approvalColumnLabels(kind).category,
     month: 'Month',
     decision: 'Your decision',
   };
@@ -327,6 +446,8 @@ export function approvalGroupFor(
         label: row.employeeName,
         secondary: row.employeeCode,
       };
+    case 'department':
+      return { key: `department:${row.department}`, label: departmentLabel(row) };
     case 'stage':
       return { key: `stage:${row.stage}`, label: row.stage };
     case 'category':
@@ -382,6 +503,8 @@ function exportCells(row: ApprovalRow, id: ApprovalColumnId): CsvValue[] {
   switch (id) {
     case 'employee':
       return [row.employeeName, row.employeeCode];
+    case 'department':
+      return [row.department || null];
     case 'date':
       return [row.dateLabel];
     case 'category':
@@ -389,13 +512,15 @@ function exportCells(row: ApprovalRow, id: ApprovalColumnId): CsvValue[] {
     case 'detail':
       return [row.detail];
     case 'amount':
-      return [row.kind === 'leave' ? row.amount : row.amountLabel];
+      return [row.kind === 'regularisations' ? row.amountLabel : row.amount];
+    case 'carry':
+      return [row.carry || null];
     case 'reason':
       return [row.reason];
     case 'stage':
       return [row.stage];
     case 'submitted':
-      return [row.submittedAt];
+      return [row.submittedAt || null];
     case 'decision':
       return [row.myDecision ? decisionLabel(row) : null, row.myComment || null];
     case 'decidedAt':
@@ -407,6 +532,7 @@ function exportHeaders(kind: ApprovalKind, id: ApprovalColumnId): string[] {
   const labels = approvalColumnLabels(kind);
   if (id === 'employee') return ['Employee', 'Employee code'];
   if (id === 'decision') return ['Your decision', 'Your comment'];
+  if (id === 'amount' && kind === 'comp-off') return ['Comp off (days)'];
   return [labels[id]];
 }
 

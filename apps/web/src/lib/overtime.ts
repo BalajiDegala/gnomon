@@ -19,11 +19,54 @@ async function refreshOvertime(queryClient: ReturnType<typeof useQueryClient>) {
     queryClient.invalidateQueries({ queryKey: ['regularisations'] }),
     queryClient.invalidateQueries({ queryKey: ['regularisation-approvals'] }),
     queryClient.invalidateQueries({ queryKey: ['leave'] }),
+    queryClient.invalidateQueries({ queryKey: ['leaves'] }),
     queryClient.invalidateQueries({ queryKey: ['notifications'] }),
   ]);
 }
 
 /** The signed-in person's long days, for Catch-up. */
+/** The employee's own long days for one year (Comp off page), with the same actions as Catch-up. */
+export function useMyCompOffYear(year: number, today: string) {
+  const { request, user } = useAuth();
+  const queryClient = useQueryClient();
+  const enabled = user?.permissions.includes('attendance:self:read') ?? false;
+  const from = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
+  const to = yearEnd < today ? yearEnd : today;
+  const query = useQuery({
+    queryKey: ['overtime', 'mine', 'year', year, to],
+    queryFn: () => request<MyOvertimeDto>(`/api/v1/overtime/mine?from=${from}&to=${to}`),
+    enabled: enabled && from <= to,
+  });
+  const requestCompOff = useMutation({
+    mutationFn: (workDate: string) =>
+      request<{ day: OvertimeDayDto; carrySent: boolean }>('/api/v1/overtime/mine/request', {
+        method: 'POST',
+        body: JSON.stringify({ workDate }),
+      }),
+    onSuccess: () => refreshOvertime(queryClient),
+  });
+  const sendCarry = useMutation({
+    mutationFn: (workDate: string) =>
+      request<{ day: OvertimeDayDto }>('/api/v1/overtime/mine/carry-forward', {
+        method: 'POST',
+        body: JSON.stringify({ workDate }),
+      }),
+    onSuccess: () => refreshOvertime(queryClient),
+  });
+  return {
+    data: query.data,
+    items: query.data?.items ?? [],
+    isLoading: query.isLoading,
+    error: query.error ?? requestCompOff.error ?? sendCarry.error,
+    canRequest: user?.permissions.includes('leave:create') ?? false,
+    canSendCarry: user?.permissions.includes('regularisation:create') ?? false,
+    isUpdating: requestCompOff.isPending || sendCarry.isPending,
+    requestCompOff: (workDate: string) => requestCompOff.mutateAsync(workDate),
+    sendCarry: (workDate: string) => sendCarry.mutateAsync(workDate),
+  };
+}
+
 export function useMyOvertime() {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
@@ -63,19 +106,19 @@ export function useMyOvertime() {
 }
 
 /** Comp off requests waiting for this approver (the same people as leave). */
-export function useCompOffApprovals() {
+export function useCompOffApprovals(enabled = true) {
   const { request, user } = useAuth();
   const queryClient = useQueryClient();
   const canApprove = user?.permissions.includes('leave:approve') ?? false;
   const pending = useQuery({
     queryKey: ['overtime', 'approvals'],
     queryFn: () => request<{ requests: OvertimeDayDto[] }>('/api/v1/overtime/approvals'),
-    enabled: canApprove,
+    enabled: enabled && canApprove,
   });
   const history = useQuery({
     queryKey: ['overtime', 'approvals', 'history'],
     queryFn: () => request<{ requests: OvertimeDayDto[] }>('/api/v1/overtime/approvals/history'),
-    enabled: canApprove,
+    enabled: enabled && canApprove,
   });
   const decide = useMutation({
     mutationFn: ({ id, input }: { id: string; input: CompOffDecisionRequest }) =>
@@ -90,8 +133,10 @@ export function useCompOffApprovals() {
     requests: pending.data?.requests ?? [],
     history: history.data?.requests ?? [],
     isLoading: pending.isLoading,
+    isHistoryLoading: history.isLoading,
     error: pending.error ?? decide.error,
-    isDeciding: decide.isPending,
+    historyError: history.error,
+    isUpdating: decide.isPending,
     decide: (id: string, input: CompOffDecisionRequest) => decide.mutateAsync({ id, input }),
   };
 }

@@ -53,20 +53,40 @@ test('comp off and carry-forward go from Catch-up to the approver, and admin gra
 
   const applied = await overtimeDay(longDay);
   expect(applied).toMatchObject({ status: 'applied', requestedDays: 1, carryStatus: 'requested' });
-  const carry = await (await db())
+  const carry = await (
+    await db()
+  )
     .collection('regularisationrequests')
     .findOne({ _id: applied!.carryRegularisationId });
-  expect(carry).toMatchObject({ kind: 'carry_forward', carriedMinutes: 120, requestedMinutes: 420 });
+  expect(carry).toMatchObject({
+    kind: 'carry_forward',
+    carriedMinutes: 120,
+    requestedMinutes: 420,
+  });
   await employee.close();
 
   // 2. Eva approves the comp off.
   const admin = await browser.newPage();
   await signIn(admin, 'e2e.admin');
   await openNav(admin, 'Comp off approvals');
-  const request = admin.getByTestId('comp-off-request-E2EOVT01');
-  await expect(request).toContainText('Worked 18 h');
-  await request.getByRole('button', { name: 'Approve' }).click();
-  await expect(admin.getByText('Approved 1 day for Omar Overtime.')).toBeVisible();
+  const queue = admin.getByRole('table', { name: 'Comp off approvals' });
+  const request = queue.getByRole('row').filter({ hasText: 'E2EOVT01' });
+  await expect(request).toContainText('18 h (9 h extra)');
+  await expect(request).toContainText('2 h (Sent for approval)');
+  await expect(request).toContainText('E2E Compositing');
+  await admin.getByLabel('Search approvals').fill('nobody');
+  await expect(request).toHaveCount(0);
+  await admin.getByLabel('Search approvals').fill('Omar');
+  await request.getByRole('button', { name: 'Review request' }).click();
+  const review = admin.getByRole('dialog');
+  await expect(review).toContainText('Comp off approval');
+  await expect(review).toContainText('Worked through 07:00');
+  await expect(review.getByRole('button', { name: 'Reject' })).toBeDisabled();
+  await review.getByRole('button', { name: 'Approve' }).click();
+  await expect(review).toHaveCount(0);
+  await expect(request).toHaveCount(0);
+  await admin.getByRole('tab', { name: /Decided by me/ }).click();
+  await expect(request).toContainText('Approved');
   expect(await overtimeDay(longDay)).toMatchObject({ status: 'approved', grantedDays: 1 });
 
   // 3. The Overtime page lists the day nobody requested; Eva grants a full day for it.
@@ -116,9 +136,10 @@ test('overtime settings are saved and show the totals', async ({ page }) => {
   await settings.getByRole('button', { name: 'Defaults' }).click();
   await settings.getByRole('button', { name: 'Save' }).click();
   await expect
-    .poll(async () =>
-      (await (await db()).collection('overtimesettings').findOne({ key: 'overtime' }))
-        ?.normalDayHours,
+    .poll(
+      async () =>
+        (await (await db()).collection('overtimesettings').findOne({ key: 'overtime' }))
+          ?.normalDayHours,
     )
     .toBe(9);
 });

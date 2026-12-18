@@ -463,15 +463,6 @@ export function SecurityAdministrationSection() {
   if (!security.canManage) return null;
   return (
     <Stack spacing={2.5}>
-      <Box>
-        <Typography variant="h5" sx={{ fontWeight: 850 }}>
-          Access &amp; roles
-        </Typography>
-        <Typography sx={{ color: 'text.secondary', fontSize: 12.5, mt: 0.5 }}>
-          Login accounts and scoped system roles across the employee directory.
-        </Typography>
-      </Box>
-
       {security.error && !selectedEmployee && (
         <Alert severity="error">{security.error.message}</Alert>
       )}

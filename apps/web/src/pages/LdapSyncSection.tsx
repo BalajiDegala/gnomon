@@ -30,8 +30,9 @@ import {
   UserPlus,
   UsersRound,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { CheckList } from '../components/CheckList';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useLdapSettings } from '../lib/ldap';
 
@@ -307,17 +308,22 @@ function ExcludedAccounts({
     () => accounts.filter((name) => matchesSearch({ name, username: name }, search)),
     [accounts, search],
   );
+  const items = useMemo(() => visible.map((name) => ({ key: name, primary: name })), [visible]);
+  const toggle = useCallback(
+    (name: string) =>
+      setSelected((current) => {
+        const next = new Set(current);
+        if (next.has(name)) next.delete(name);
+        else next.add(name);
+        return next;
+      }),
+    [],
+  );
   useEffect(() => {
-    setSelected((current) => new Set([...current].filter((name) => accounts.includes(name))));
+    const listed = new Set(accounts);
+    setSelected((current) => new Set([...current].filter((name) => listed.has(name))));
   }, [accounts]);
   if (accounts.length === 0) return null;
-  const toggle = (name: string) =>
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
   return (
     <Box sx={{ p: 1.5, border: '1px solid var(--g-border)', borderRadius: '12px' }}>
       <Stack
@@ -358,30 +364,13 @@ function ExcludedAccounts({
           </Button>
         </Stack>
       </Stack>
-      <Box
-        sx={{
-          mt: 1,
-          maxHeight: 200,
-          overflowY: 'auto',
-          display: 'grid',
-          gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)', xl: 'repeat(3, 1fr)' },
-        }}
-      >
-        {visible.map((name) => (
-          <FormControlLabel
-            key={name}
-            sx={{ m: 0 }}
-            control={
-              <Checkbox size="small" checked={selected.has(name)} onChange={() => toggle(name)} />
-            }
-            label={
-              <Typography noWrap sx={{ fontSize: 12.5, fontFamily: 'var(--g-mono)' }}>
-                {name}
-              </Typography>
-            }
-          />
-        ))}
-      </Box>
+      <CheckList
+        items={items}
+        selected={selected}
+        onToggle={toggle}
+        maxHeight={200}
+        emptyText="No one matches the search."
+      />
     </Box>
   );
 }
@@ -402,6 +391,25 @@ function SyncResultView({
     () => people.filter((person) => matchesSearch(person, search)),
     [people, search],
   );
+  const items = useMemo(
+    () =>
+      visible.map((person) => ({
+        key: person.username,
+        primary: person.name,
+        secondary: person.username,
+      })),
+    [visible],
+  );
+  const toggle = useCallback(
+    (username: string) =>
+      setSelected((current) => {
+        const next = new Set(current);
+        if (next.has(username)) next.delete(username);
+        else next.add(username);
+        return next;
+      }),
+    [],
+  );
   // A fresh preview: forget selections for people no longer listed.
   useEffect(() => {
     const listed = new Set(people.map((person) => person.username));
@@ -418,13 +426,6 @@ function SyncResultView({
     ['Will be disabled', result.deactivated],
     ['Will be re-enabled', result.reactivated],
   ];
-  const toggle = (username: string) =>
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(username)) next.delete(username);
-      else next.add(username);
-      return next;
-    });
   const allVisibleSelected =
     visible.length > 0 && visible.every((person) => selected.has(person.username));
   return (
@@ -509,57 +510,13 @@ function SyncResultView({
               </Button>
             </Stack>
           )}
-          <Box
-            sx={{
-              mt: 1,
-              maxHeight: 320,
-              overflowY: 'auto',
-              display: 'grid',
-              gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)', xl: 'repeat(3, 1fr)' },
-              gap: 0.25,
-            }}
-          >
-            {visible.map((person) => (
-              <Stack
-                key={person.username}
-                direction="row"
-                onClick={result.dryRun ? () => toggle(person.username) : undefined}
-                sx={{
-                  alignItems: 'center',
-                  gap: 0.5,
-                  px: 0.5,
-                  borderRadius: '8px',
-                  cursor: result.dryRun ? 'pointer' : 'default',
-                  bgcolor: selected.has(person.username) ? 'action.selected' : 'transparent',
-                  '&:hover': { bgcolor: 'action.hover' },
-                }}
-              >
-                {result.dryRun && (
-                  <Checkbox
-                    size="small"
-                    checked={selected.has(person.username)}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={() => toggle(person.username)}
-                    slotProps={{ input: { 'aria-label': `Select ${person.name}` } }}
-                  />
-                )}
-                <Typography noWrap sx={{ fontSize: 12.5, py: result.dryRun ? 0 : 0.5 }}>
-                  {person.name}{' '}
-                  <Box
-                    component="span"
-                    sx={{ color: 'text.secondary', fontFamily: 'var(--g-mono)' }}
-                  >
-                    {person.username}
-                  </Box>
-                </Typography>
-              </Stack>
-            ))}
-            {visible.length === 0 && (
-              <Typography sx={{ p: 1, fontSize: 12, color: 'text.secondary' }}>
-                No one matches the search.
-              </Typography>
-            )}
-          </Box>
+          <CheckList
+            items={items}
+            selected={selected}
+            onToggle={toggle}
+            selectable={result.dryRun}
+            emptyText="No one matches the search."
+          />
         </Box>
       )}
       {(['deactivated', 'reactivated', 'linked'] as const).map((key) =>

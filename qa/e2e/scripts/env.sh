@@ -15,6 +15,15 @@ set -a
 if [ -f "$E2E_DIR/e2e.local.env" ]; then . "$E2E_DIR/e2e.local.env"; fi
 set +a
 
+# Demo profile (scripts/demo.sh): a separate database and ports with large demo data.
+if [ "${E2E_PROFILE:-}" = demo ]; then
+  E2E_MONGODB_URI="${E2E_MONGODB_URI%/*}/gnomon_demo_e2e"
+  E2E_API_PORT=4200
+  E2E_WEB_PORT=5274
+  RUN_DIR="$E2E_DIR/.run-demo"
+  mkdir -p "$RUN_DIR"
+fi
+
 case "${E2E_MONGODB_URI##*/}" in
   *_e2e) ;;
   *) echo "E2E_MONGODB_URI must end in a database named *_e2e (got ${E2E_MONGODB_URI##*/})" >&2; exit 1 ;;

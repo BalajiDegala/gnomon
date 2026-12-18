@@ -10,6 +10,7 @@ import { Hourglass, Send } from 'lucide-react';
 import { useState } from 'react';
 
 import { useMyOvertime } from '../lib/overtime';
+import { appViewPath } from '../navigation';
 
 function longDate(date: string): string {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, {
@@ -78,6 +79,16 @@ export function OvertimeCatchUp() {
               · normal day {overtime.data?.normalDayHours ?? 9} h
             </Typography>
           </Box>
+          <Button
+            size="small"
+            sx={{ ml: 'auto' }}
+            onClick={() => {
+              window.history.pushState({ view: 'comp-off' }, '', appViewPath('comp-off'));
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }}
+          >
+            All comp off
+          </Button>
         </Stack>
         {message && (
           <Alert severity="success" sx={{ mb: 1.5 }}>

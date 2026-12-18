@@ -27,8 +27,9 @@ import {
   Typography,
 } from '@mui/material';
 import { GitMerge, Pencil, Plus, Save, Trash2, UploadCloud, UsersRound } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { UserDirectoryImport } from '../components/UserDirectoryImport';
 import { useApprovalPreferences } from '../lib/approval-preferences';
 
 interface PolicyForm {
@@ -64,47 +65,36 @@ function parseEmails(value: string): string[] {
  */
 export function SitePreferencesPage({ part }: { part: 'departments' | 'users' }) {
   const preferences = useApprovalPreferences();
-  const [file, setFile] = useState<File | null>(null);
   const [approvalFile, setApprovalFile] = useState<File | null>(null);
-  const [forms, setForms] = useState<Record<string, PolicyForm>>({});
   const [success, setSuccess] = useState('');
   const [departmentDialog, setDepartmentDialog] = useState<DepartmentDialogState | null>(null);
 
-  useEffect(() => {
-    if (!preferences.preferences) return;
-    setForms(
-      Object.fromEntries(
-        preferences.preferences.policies.map((policy) => [policy.id, formFromPolicy(policy)]),
-      ),
-    );
-  }, [preferences.preferences]);
-
-  const employeeOptions = preferences.preferences?.employeeOptions ?? [];
-  const byDepartment = useMemo(() => {
-    const grouped = new Map<string, ApprovalEmployeeOption[]>();
-    for (const employee of employeeOptions) {
-      const key = employee.departmentName ?? '';
-      grouped.set(key, [...(grouped.get(key) ?? []), employee]);
+  const employeeOptions = useMemo(
+    () => preferences.preferences?.employeeOptions ?? [],
+    [preferences.preferences],
+  );
+  // One stable list per department (its people first), so cards stay memoised.
+  const optionsByDepartment = useMemo(() => {
+    const lists = new Map<string, ApprovalEmployeeOption[]>();
+    for (const policy of preferences.preferences?.policies ?? []) {
+      const name = policy.departmentName;
+      lists.set(name, [
+        ...employeeOptions.filter((employee) => employee.departmentName === name),
+        ...employeeOptions.filter((employee) => employee.departmentName !== name),
+      ]);
     }
-    return grouped;
-  }, [employeeOptions]);
-  const orderedOptions = (departmentName: string) => [
-    ...(byDepartment.get(departmentName) ?? []),
-    ...employeeOptions.filter((employee) => employee.departmentName !== departmentName),
-  ];
+    return lists;
+  }, [preferences.preferences, employeeOptions]);
+  const optionsFor = (departmentName: string) =>
+    optionsByDepartment.get(departmentName) ?? employeeOptions;
 
-  const importUsers = async () => {
-    if (!file) return;
-    try {
-      const result = await preferences.upload(file);
-      setSuccess(
-        `${result.importedRows} users imported; ${result.attendanceIdentitiesLinked} linked to existing door identities.`,
-      );
-      setFile(null);
-    } catch {
-      // The shared error alert displays request failures.
-    }
-  };
+  // Card callbacks must stay the same between renders (cards are memoised).
+  const latest = useRef(preferences);
+  latest.current = preferences;
+  const openDialog = useCallback((state: DepartmentDialogState) => {
+    latest.current.resetDepartmentError();
+    setDepartmentDialog(state);
+  }, []);
 
   const importApprovalRoutes = async () => {
     if (!approvalFile) return;
@@ -119,9 +109,8 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
     }
   };
 
-  const savePolicy = async (policy: DepartmentApprovalPolicyDto) => {
-    const form = forms[policy.id];
-    if (!form?.approver1EmployeeId) return;
+  const savePolicy = useCallback(async (policy: DepartmentApprovalPolicyDto, form: PolicyForm) => {
+    if (!form.approver1EmployeeId) return;
     const input: UpdateDepartmentApprovalPolicyRequest = {
       approvalSteps: form.approvalSteps,
       approver1EmployeeId: form.approver1EmployeeId,
@@ -129,12 +118,12 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
       emailTriggers: parseEmails(form.emailTriggers),
     };
     try {
-      await preferences.update(policy.id, input);
+      await latest.current.update(policy.id, input);
       setSuccess(`${policy.departmentName} approval route saved.`);
     } catch {
       // The shared error alert displays request failures.
     }
-  };
+  }, []);
 
   return (
     <Stack spacing={2.5}>
@@ -149,63 +138,7 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
         </Alert>
       )}
 
-      {part === 'users' && preferences.canImport && (
-        <Card sx={{ boxShadow: 'none' }}>
-          <CardContent sx={{ p: { xs: 2.5, md: 3 } }}>
-            <Stack
-              direction={{ xs: 'column', md: 'row' }}
-              sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between', gap: 2 }}
-            >
-              <Box>
-                <Typography sx={{ fontSize: 15, fontWeight: 800 }}>User directory CSV</Typography>
-                <Typography sx={{ mt: 0.35, color: 'text.secondary', fontSize: 11.5 }}>
-                  Exact columns: Emp ID, User ID, Mail ID, Emp name, New Designation, Dept, Leave
-                  Approver 1, Leave Approver 2, Email Triggers.
-                </Typography>
-              </Box>
-              <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ gap: 1 }}>
-                <Button component="label" variant="outlined" startIcon={<UploadCloud size={16} />}>
-                  {file?.name ?? 'Choose users.csv'}
-                  <input
-                    hidden
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-                  />
-                </Button>
-                <Button
-                  variant="contained"
-                  disabled={!file || preferences.isUploading}
-                  startIcon={
-                    preferences.isUploading ? (
-                      <CircularProgress size={15} color="inherit" />
-                    ) : (
-                      <UsersRound size={16} />
-                    )
-                  }
-                  onClick={() => void importUsers()}
-                >
-                  {preferences.isUploading ? 'Importing…' : 'Update directory'}
-                </Button>
-              </Stack>
-            </Stack>
-            {preferences.importResult && (
-              <Alert
-                severity={
-                  preferences.importResult.unresolvedApproverNames.length > 0 ? 'warning' : 'info'
-                }
-                sx={{ mt: 2 }}
-              >
-                {preferences.importResult.createdEmployees} added,{' '}
-                {preferences.importResult.updatedEmployees} updated,{' '}
-                {preferences.importResult.usersWithoutAttendanceIdentity} without a door identity.
-                {preferences.importResult.unresolvedApproverNames.length > 0 &&
-                  ` Approver names requiring setup: ${preferences.importResult.unresolvedApproverNames.join(', ')}.`}
-              </Alert>
-            )}
-          </CardContent>
-        </Card>
-      )}
+      {part === 'users' && preferences.canImport && <UserDirectoryImport />}
 
       {part === 'departments' && preferences.canImport && (
         <Card sx={{ boxShadow: 'none' }}>
@@ -314,178 +247,17 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
                 gap: 2,
               }}
             >
-              {(preferences.preferences?.policies ?? []).map((policy) => {
-                const form = forms[policy.id] ?? formFromPolicy(policy);
-                const unresolved = !policy.approver1;
-                const sameApprover =
-                  form.approvalSteps === 2 &&
-                  Boolean(form.approver1EmployeeId) &&
-                  form.approver2EmployeeIds.includes(form.approver1EmployeeId);
-                const canSave =
-                  Boolean(form.approver1EmployeeId) &&
-                  (form.approvalSteps === 1 || form.approver2EmployeeIds.length > 0) &&
-                  !sameApprover;
-                const routeApproverIds = [
-                  form.approver1EmployeeId,
-                  ...(form.approvalSteps === 2 ? form.approver2EmployeeIds : []),
-                ].filter(Boolean);
-                const approversWithoutAccess = employeeOptions.filter(
-                  (employee) => routeApproverIds.includes(employee.id) && !employee.canApproveLeave,
-                );
-                const updateForm = (change: Partial<PolicyForm>) =>
-                  setForms((current) => ({
-                    ...current,
-                    [policy.id]: { ...form, ...change },
-                  }));
-                return (
-                  <Card key={policy.id} sx={{ boxShadow: 'none' }}>
-                    <CardContent sx={{ p: 2.5 }}>
-                      <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}>
-                        <Box>
-                          <Typography sx={{ fontSize: 14, fontWeight: 850 }}>
-                            {policy.departmentName}
-                          </Typography>
-                          <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
-                            {policy.employeeCount} employees · imported approver:{' '}
-                            {policy.importedApprover1Name ?? 'none'}
-                          </Typography>
-                        </Box>
-                        <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
-                          {unresolved && (
-                            <Chip size="small" color="warning" label="Needs approver" />
-                          )}
-                          {approversWithoutAccess.length > 0 && (
-                            <Chip size="small" color="warning" label="Approval access needed" />
-                          )}
-                        </Stack>
-                      </Stack>
-                      <Box
-                        sx={{
-                          display: 'grid',
-                          gridTemplateColumns: { xs: '1fr', sm: '140px minmax(0, 1fr)' },
-                          gap: 1.5,
-                          mt: 2,
-                        }}
-                      >
-                        <FormControl size="small">
-                          <InputLabel id={`${policy.id}-steps`}>Approval stages</InputLabel>
-                          <Select
-                            labelId={`${policy.id}-steps`}
-                            label="Approval stages"
-                            value={form.approvalSteps}
-                            onChange={(event) =>
-                              updateForm({ approvalSteps: Number(event.target.value) as 1 | 2 })
-                            }
-                          >
-                            <MenuItem value={1}>1 approval</MenuItem>
-                            <MenuItem value={2}>2 approvals</MenuItem>
-                          </Select>
-                        </FormControl>
-                        <ApproverSelect
-                          label="Approver 1"
-                          value={form.approver1EmployeeId}
-                          options={orderedOptions(policy.departmentName)}
-                          onChange={(value) => updateForm({ approver1EmployeeId: value })}
-                        />
-                        {form.approvalSteps === 2 && (
-                          <Box sx={{ gridColumn: { sm: '2' } }}>
-                            <ApproverMultiSelect
-                              label="Approver 2 pool"
-                              values={form.approver2EmployeeIds}
-                              options={orderedOptions(policy.departmentName)}
-                              onChange={(values) => updateForm({ approver2EmployeeIds: values })}
-                            />
-                          </Box>
-                        )}
-                        <TextField
-                          size="small"
-                          label="Additional email recipients (optional)"
-                          placeholder="e.g. hr@company.com, lead@company.com"
-                          value={form.emailTriggers}
-                          onChange={(event) => updateForm({ emailTriggers: event.target.value })}
-                          helperText="The employee, Approver 1, Approver 2 and the employee's reporting manager are emailed automatically. Add anyone else who should be copied, separated by commas."
-                          sx={{ gridColumn: { sm: '1 / -1' } }}
-                        />
-                      </Box>
-                      {sameApprover && (
-                        <Typography sx={{ mt: 1, color: 'error.main', fontSize: 11 }}>
-                          Approver 1 cannot also be in the Approver 2 pool.
-                        </Typography>
-                      )}
-                      {approversWithoutAccess.length > 0 && (
-                        <Typography sx={{ mt: 1, color: 'warning.dark', fontSize: 11 }}>
-                          Provision an active account and leave-approval role in Access & Roles for:{' '}
-                          {approversWithoutAccess
-                            .map((employee) => employee.displayName)
-                            .join(', ')}
-                          .
-                        </Typography>
-                      )}
-                      <Stack
-                        direction="row"
-                        sx={{ justifyContent: 'flex-end', alignItems: 'center', gap: 0.5, mt: 1.5 }}
-                        data-testid={`department-${policy.departmentName}`}
-                      >
-                        <Button
-                          size="small"
-                          color="inherit"
-                          startIcon={<Pencil size={14} />}
-                          onClick={() => {
-                            preferences.resetDepartmentError();
-                            setDepartmentDialog({ mode: 'rename', policy });
-                          }}
-                        >
-                          Rename
-                        </Button>
-                        <Button
-                          size="small"
-                          color="inherit"
-                          startIcon={<GitMerge size={14} />}
-                          onClick={() => {
-                            preferences.resetDepartmentError();
-                            setDepartmentDialog({ mode: 'merge', policy });
-                          }}
-                        >
-                          Merge…
-                        </Button>
-                        <Button
-                          size="small"
-                          color="error"
-                          startIcon={<Trash2 size={14} />}
-                          disabled={policy.employeeCount > 0}
-                          title={
-                            policy.employeeCount > 0
-                              ? 'Move its people first, or merge it into another department'
-                              : undefined
-                          }
-                          onClick={() => {
-                            preferences.resetDepartmentError();
-                            setDepartmentDialog({ mode: 'delete', policy });
-                          }}
-                        >
-                          Remove
-                        </Button>
-                        <Box sx={{ flex: 1 }} />
-                        <Button
-                          size="small"
-                          variant="contained"
-                          disabled={!canSave || preferences.isSaving}
-                          startIcon={
-                            preferences.savingPolicyId === policy.id ? (
-                              <CircularProgress size={14} color="inherit" />
-                            ) : (
-                              <Save size={15} />
-                            )
-                          }
-                          onClick={() => void savePolicy(policy)}
-                        >
-                          Save route
-                        </Button>
-                      </Stack>
-                    </CardContent>
-                  </Card>
-                );
-              })}
+              {(preferences.preferences?.policies ?? []).map((policy) => (
+                <DepartmentCard
+                  key={policy.id}
+                  policy={policy}
+                  options={optionsFor(policy.departmentName)}
+                  saving={preferences.savingPolicyId === policy.id}
+                  saveDisabled={preferences.isSaving}
+                  onSave={savePolicy}
+                  onDialog={openDialog}
+                />
+              ))}
             </Box>
           )}
           {departmentDialog && (
@@ -508,6 +280,179 @@ export function SitePreferencesPage({ part }: { part: 'departments' | 'users' })
     </Stack>
   );
 }
+
+/** One department's approval route. Memoised: typing in one card or opening a
+ *  dialog does not redraw every card and its approver pickers. */
+const DepartmentCard = memo(function DepartmentCard({
+  policy,
+  options,
+  saving,
+  saveDisabled,
+  onSave,
+  onDialog,
+}: {
+  policy: DepartmentApprovalPolicyDto;
+  /** Everyone, this department's people first. */
+  options: ApprovalEmployeeOption[];
+  saving: boolean;
+  saveDisabled: boolean;
+  onSave: (policy: DepartmentApprovalPolicyDto, form: PolicyForm) => void;
+  onDialog: (state: DepartmentDialogState) => void;
+}) {
+  const [form, setForm] = useState(() => formFromPolicy(policy));
+  // Saved or reloaded: start again from the stored route.
+  useEffect(() => setForm(formFromPolicy(policy)), [policy]);
+  const unresolved = !policy.approver1;
+  const sameApprover =
+    form.approvalSteps === 2 &&
+    Boolean(form.approver1EmployeeId) &&
+    form.approver2EmployeeIds.includes(form.approver1EmployeeId);
+  const canSave =
+    Boolean(form.approver1EmployeeId) &&
+    (form.approvalSteps === 1 || form.approver2EmployeeIds.length > 0) &&
+    !sameApprover;
+  const routeApproverIds = [
+    form.approver1EmployeeId,
+    ...(form.approvalSteps === 2 ? form.approver2EmployeeIds : []),
+  ].filter(Boolean);
+  const approversWithoutAccess = options.filter(
+    (employee) => routeApproverIds.includes(employee.id) && !employee.canApproveLeave,
+  );
+  const updateForm = (change: Partial<PolicyForm>) =>
+    setForm((current) => ({ ...current, ...change }));
+  return (
+    <Card sx={{ boxShadow: 'none' }}>
+      <CardContent sx={{ p: 2.5 }}>
+        <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}>
+          <Box>
+            <Typography sx={{ fontSize: 14, fontWeight: 850 }}>{policy.departmentName}</Typography>
+            <Typography sx={{ color: 'text.secondary', fontSize: 11.5 }}>
+              {policy.employeeCount} employees · imported approver:{' '}
+              {policy.importedApprover1Name ?? 'none'}
+            </Typography>
+          </Box>
+          <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
+            {unresolved && <Chip size="small" color="warning" label="Needs approver" />}
+            {approversWithoutAccess.length > 0 && (
+              <Chip size="small" color="warning" label="Approval access needed" />
+            )}
+          </Stack>
+        </Stack>
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: { xs: '1fr', sm: '140px minmax(0, 1fr)' },
+            gap: 1.5,
+            mt: 2,
+          }}
+        >
+          <FormControl size="small">
+            <InputLabel id={`${policy.id}-steps`}>Approval stages</InputLabel>
+            <Select
+              labelId={`${policy.id}-steps`}
+              label="Approval stages"
+              value={form.approvalSteps}
+              onChange={(event) =>
+                updateForm({ approvalSteps: Number(event.target.value) as 1 | 2 })
+              }
+            >
+              <MenuItem value={1}>1 approval</MenuItem>
+              <MenuItem value={2}>2 approvals</MenuItem>
+            </Select>
+          </FormControl>
+          <ApproverSelect
+            label="Approver 1"
+            value={form.approver1EmployeeId}
+            options={options}
+            onChange={(value) => updateForm({ approver1EmployeeId: value })}
+          />
+          {form.approvalSteps === 2 && (
+            <Box sx={{ gridColumn: { sm: '2' } }}>
+              <ApproverMultiSelect
+                label="Approver 2 pool"
+                values={form.approver2EmployeeIds}
+                options={options}
+                onChange={(values) => updateForm({ approver2EmployeeIds: values })}
+              />
+            </Box>
+          )}
+          <TextField
+            size="small"
+            label="Additional email recipients (optional)"
+            placeholder="e.g. hr@company.com, lead@company.com"
+            value={form.emailTriggers}
+            onChange={(event) => updateForm({ emailTriggers: event.target.value })}
+            helperText="The employee, Approver 1, Approver 2 and the employee's reporting manager are emailed automatically. Add anyone else who should be copied, separated by commas."
+            sx={{ gridColumn: { sm: '1 / -1' } }}
+          />
+        </Box>
+        {sameApprover && (
+          <Typography sx={{ mt: 1, color: 'error.main', fontSize: 11 }}>
+            Approver 1 cannot also be in the Approver 2 pool.
+          </Typography>
+        )}
+        {approversWithoutAccess.length > 0 && (
+          <Typography sx={{ mt: 1, color: 'warning.dark', fontSize: 11 }}>
+            Provision an active account and leave-approval role in Access & Roles for:{' '}
+            {approversWithoutAccess.map((employee) => employee.displayName).join(', ')}.
+          </Typography>
+        )}
+        <Stack
+          direction="row"
+          sx={{ justifyContent: 'flex-end', alignItems: 'center', gap: 0.5, mt: 1.5 }}
+          data-testid={`department-${policy.departmentName}`}
+        >
+          <Button
+            size="small"
+            color="inherit"
+            startIcon={<Pencil size={14} />}
+            onClick={() => {
+              onDialog({ mode: 'rename', policy });
+            }}
+          >
+            Rename
+          </Button>
+          <Button
+            size="small"
+            color="inherit"
+            startIcon={<GitMerge size={14} />}
+            onClick={() => {
+              onDialog({ mode: 'merge', policy });
+            }}
+          >
+            Merge…
+          </Button>
+          <Button
+            size="small"
+            color="error"
+            startIcon={<Trash2 size={14} />}
+            disabled={policy.employeeCount > 0}
+            title={
+              policy.employeeCount > 0
+                ? 'Move its people first, or merge it into another department'
+                : undefined
+            }
+            onClick={() => {
+              onDialog({ mode: 'delete', policy });
+            }}
+          >
+            Remove
+          </Button>
+          <Box sx={{ flex: 1 }} />
+          <Button
+            size="small"
+            variant="contained"
+            disabled={!canSave || saveDisabled}
+            startIcon={saving ? <CircularProgress size={14} color="inherit" /> : <Save size={15} />}
+            onClick={() => onSave(policy, form)}
+          >
+            Save route
+          </Button>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+});
 
 type DepartmentDialogState =
   { mode: 'create' } | { mode: 'rename' | 'merge' | 'delete'; policy: DepartmentApprovalPolicyDto };
